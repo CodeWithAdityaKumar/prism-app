@@ -1,0 +1,32 @@
+[package]
+name = "prism-android"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Android JNI bridge for Prism Download Manager."
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+prism-core = { workspace = true }
+prism-engine = { workspace = true }
+prism-video = { workspace = true }
+prism-torrent = { path = "../prism-torrent" }
+prism-send = { path = "../prism-send" }
+tokio = { workspace = true }
+tokio-util = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+anyhow = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+parking_lot = "0.12"
+jni = "0.22"
+rustls-platform-verifier = "0.7"
+
+[dev-dependencies]
+prism-testserver = { path = "../prism-testserver" }
+tempfile = { workspace = true }
+sha2 = { workspace = true }

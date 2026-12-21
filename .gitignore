@@ -1,0 +1,33 @@
+/target
+**/node_modules
+**/dist
+/app/src-tauri/gen
+/app/src-tauri/target
+/extension/build
+/packaging/out
+*.prismpart
+.DS_Store
+Thumbs.db
+/.vite
+*.log
+!docs/research/**/*.log
+/dist-release
+/app/src-tauri/binaries
+
+# Rendered films ship as release assets (too large for git)
+/marketing/video/*.mp4
+
+# Android & Python
+__pycache__/
+*.py[cod]
+*.apk
+*.aab
+*.iml
+.antigem/
+android/.gradle/
+android/.kotlin/
+android/.idea/
+android/local.properties
+android/build/
+android/app/build/
+android/app/.cxx/
