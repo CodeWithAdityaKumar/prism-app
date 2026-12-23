@@ -45,6 +45,14 @@ data class PrismPalette(
     val warning: Color,
     val danger: Color,
     val info: Color,
+    // Bento pastel surface tokens
+    val bentoMint: Color,
+    val bentoSky: Color,
+    val bentoButter: Color,
+    val bentoLavender: Color,
+    val bentoRose: Color,
+    val inkPill: Color,
+    val onInkPill: Color,
 )
 
 fun accentColorFor(name: String, customHex: String = ""): Color {
@@ -54,56 +62,70 @@ fun accentColorFor(name: String, customHex: String = ""): Color {
         }
     }
     return when (name) {
-        "cyan" -> Color(0xFF2FCBE6)
-        "emerald" -> Color(0xFF2ED3A9)
-        "amber" -> Color(0xFFF5B544)
-        "rose" -> Color(0xFFFF7F8F)
-        "graphite" -> Color(0xFF888DA1)
-        else -> Color(0xFF7C6BFF) // prism
+        "cyan" -> Color(0xFF2FB6E6)
+        "emerald" -> Color(0xFF22B573)
+        "amber" -> Color(0xFFE5A422)
+        "rose" -> Color(0xFFE85D75)
+        "graphite" -> Color(0xFF6B7280)
+        else -> Color(0xFF6D5BFF) // prism
     }
 }
 
 private fun darkPalette(accent: Color) = PrismPalette(
     isDark = true,
-    canvas = Color(0xFF07080B),
-    base = Color(0xFF0D0E13),
-    raised = Color(0xFF14151C),
-    sunken = Color(0xFF090A0E),
-    overlay = Color(0xFF1A1B23),
-    textPrimary = Color(0xFFECEEF4),
-    textSecondary = Color(0xFFA3A7B5),
-    textTertiary = Color(0xFF888DA1),
+    canvas = Color(0xFF0A0B0F),
+    base = Color(0xFF121319),
+    raised = Color(0xFF191B23),
+    sunken = Color(0xFF101117),
+    overlay = Color(0xFF20222D),
+    textPrimary = Color(0xFFF3F4F8),
+    textSecondary = Color(0xFFA7ACB9),
+    textTertiary = Color(0xFF7D8394),
     borderSubtle = Color(0x14FFFFFF),
-    borderDefault = Color(0x1FFFFFFF),
-    track = Color(0x14FFFFFF),
+    borderDefault = Color(0x22FFFFFF),
+    track = Color(0x18FFFFFF),
     accent = accent,
-    success = Color(0xFF3DD68C),
-    warning = Color(0xFFF5B544),
-    danger = Color(0xFFFF6B6B),
-    info = Color(0xFF5CC8F0),
+    success = Color(0xFF42D68A),
+    warning = Color(0xFFF4BD4F),
+    danger = Color(0xFFFF7070),
+    info = Color(0xFF60C8F2),
+    bentoMint = Color(0xFF182A20),
+    bentoSky = Color(0xFF152534),
+    bentoButter = Color(0xFF2A2413),
+    bentoLavender = Color(0xFF201D33),
+    bentoRose = Color(0xFF2B1921),
+    inkPill = Color(0xFFF2F3F7),
+    onInkPill = Color(0xFF111318),
 )
 
 private fun lightPalette(accent: Color) = PrismPalette(
     isDark = false,
-    canvas = Color(0xFFE6E8EE),
-    base = Color(0xFFFBFBFD),
-    raised = Color(0xFFFFFFFF),
-    sunken = Color(0xFFF0F1F5),
+    canvas = Color(0xFFFBFBFD),
+    base = Color(0xFFFFFFFF),
+    raised = Color(0xFFF2F3F6),
+    sunken = Color(0xFFEBECEF),
     overlay = Color(0xFFFFFFFF),
-    textPrimary = Color(0xFF111318),
-    textSecondary = Color(0xFF4A4F5C),
-    textTertiary = Color(0xFF5E6373),
-    borderSubtle = Color(0x12101428),
-    borderDefault = Color(0x1F101428),
+    textPrimary = Color(0xFF131417),
+    textSecondary = Color(0xFF565B68),
+    textTertiary = Color(0xFF818796),
+    borderSubtle = Color(0x10101428),
+    borderDefault = Color(0x1A101428),
     track = Color(0x14101428),
     accent = accent,
-    success = Color(0xFF189E5C),
-    warning = Color(0xFFC47F11),
-    danger = Color(0xFFD93E3E),
+    success = Color(0xFF1E9E63),
+    warning = Color(0xFFC88312),
+    danger = Color(0xFFD94444),
     info = Color(0xFF0E88B8),
+    bentoMint = Color(0xFFD5EEC8),
+    bentoSky = Color(0xFFBCE4F7),
+    bentoButter = Color(0xFFFAE792),
+    bentoLavender = Color(0xFFE8E4FC),
+    bentoRose = Color(0xFFFCE0E4),
+    inkPill = Color(0xFF141518),
+    onInkPill = Color(0xFFFFFFFF),
 )
 
-val LocalPrismPalette = staticCompositionLocalOf { darkPalette(Color(0xFF7C6BFF)) }
+val LocalPrismPalette = staticCompositionLocalOf { lightPalette(Color(0xFF6D5BFF)) }
 
 @Composable
 fun PrismTheme(

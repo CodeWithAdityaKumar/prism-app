@@ -1,5 +1,6 @@
 package dev.prism.manager.ui.sheets
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -18,13 +19,29 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import android.content.Intent
+import android.net.Uri
+import dev.prism.manager.core.CloudLinkResolver
 import dev.prism.manager.ui.*
+import dev.prism.manager.ui.components.BentoIconCircle
+import dev.prism.manager.ui.components.PrismBadge
+import dev.prism.manager.ui.components.PrismCard
+import dev.prism.manager.ui.components.bentoFieldColors
 import dev.prism.manager.ui.theme.LocalPrismPalette
 import dev.prism.manager.ui.theme.PrismSpectrum
 import kotlinx.coroutines.launch
@@ -317,26 +334,75 @@ fun DetailsDialog(
                 modifier = Modifier.verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                // Speed Graph
+                Button(
+                    onClick = {
+                        vm.closeDetails()
+                        vm.openDownloadPreview(item)
+                    },
+                    shape = RoundedCornerShape(999.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = p.inkPill, contentColor = p.onInkPill),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Icon(Icons.Outlined.PlayCircleOutline, null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Preview / Play in Prism", fontWeight = FontWeight.SemiBold)
+                }
+
+                // Speed Graph (Sky Bento Card)
                 if (history != null && history.length() > 1) {
-                    Text("Speed History", color = p.textSecondary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                     val vals = List(history.length()) { i -> history.optLong(i, 0L) }
                     val maxV = (vals.maxOrNull() ?: 1L).coerceAtLeast(1L)
-                    Canvas(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(64.dp)
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(p.sunken)
-                            .padding(6.dp)
+                    PrismCard(
+                        containerColor = p.bentoSky,
+                        cornerRadius = 20.dp,
+                        contentPadding = PaddingValues(12.dp),
                     ) {
-                        val path = Path()
-                        vals.forEachIndexed { idx, v ->
-                            val x = idx.toFloat() / (vals.size - 1).coerceAtLeast(1) * size.width
-                            val y = size.height - (v.toFloat() / maxV.toFloat()) * size.height
-                            if (idx == 0) path.moveTo(x, y) else path.lineTo(x, y)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text("Speed Waveform", color = p.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                            PrismBadge(text = "Peak ${Format.speed(maxV)}", color = p.info)
                         }
-                        drawPath(path, color = PrismSpectrum.Cyan, style = Stroke(width = 3f))
+                        Spacer(Modifier.height(8.dp))
+                        Canvas(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(68.dp)
+                                .padding(horizontal = 4.dp, vertical = 4.dp)
+                        ) {
+                            val strokePath = Path()
+                            val fillPath = Path()
+                            vals.forEachIndexed { idx, v ->
+                                val x = idx.toFloat() / (vals.size - 1).coerceAtLeast(1) * size.width
+                                val y = size.height - (v.toFloat() / maxV.toFloat()) * size.height
+                                if (idx == 0) {
+                                    strokePath.moveTo(x, y)
+                                    fillPath.moveTo(x, size.height)
+                                    fillPath.lineTo(x, y)
+                                } else {
+                                    strokePath.lineTo(x, y)
+                                    fillPath.lineTo(x, y)
+                                }
+                            }
+                            fillPath.lineTo(size.width, size.height)
+                            fillPath.close()
+                            drawPath(
+                                path = fillPath,
+                                brush = Brush.verticalGradient(
+                                    colors = listOf(
+                                        p.inkPill.copy(alpha = 0.16f),
+                                        Color.Transparent,
+                                    )
+                                ),
+                            )
+                            drawPath(
+                                path = strokePath,
+                                color = p.inkPill,
+                                style = Stroke(width = 3f, cap = StrokeCap.Round, join = StrokeJoin.Round),
+                            )
+                        }
                     }
                 }
 
@@ -794,4 +860,296 @@ fun BatchConfirmDialog(
             TextButton(onClick = { vm.cancelBatch(id) }) { Text("Cancel") }
         },
     )
+}
+
+@Composable
+fun MirrorResolverDialog(
+    state: MirrorResolverState,
+    vm: PrismViewModel,
+) {
+    val p = LocalPrismPalette.current
+    val clipboard = LocalClipboardManager.current
+    val ctx = LocalContext.current
+
+    Dialog(
+        onDismissRequest = { vm.dismissMirrorResolver() },
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Surface(
+            color = p.base,
+            shape = RoundedCornerShape(28.dp),
+            tonalElevation = 0.dp,
+            modifier = Modifier
+                .fillMaxWidth(0.94f)
+                .heightIn(max = 700.dp),
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(18.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        BentoIconCircle(
+                            icon = Icons.Outlined.CloudDownload,
+                            containerColor = p.bentoSky,
+                            tint = p.textPrimary,
+                            size = 38.dp,
+                        )
+                        Column {
+                            Text(
+                                "Mirror Extractor",
+                                color = p.textPrimary,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 18.sp,
+                            )
+                            Text(
+                                "HubDrive • HubCloud • HBLinks",
+                                color = p.textSecondary,
+                                fontSize = 11.sp,
+                            )
+                        }
+                    }
+                    BentoIconCircle(
+                        icon = Icons.Outlined.Close,
+                        containerColor = p.raised,
+                        size = 34.dp,
+                        iconSize = 17.dp,
+                        onClick = { vm.dismissMirrorResolver() },
+                    )
+                }
+
+                OutlinedTextField(
+                    value = state.inputUrl,
+                    onValueChange = vm::updateMirrorInput,
+                    label = { Text("Paste HubDrive / HubCloud / Shortener URL", maxLines = 1) },
+                    singleLine = true,
+                    shape = RoundedCornerShape(16.dp),
+                    colors = bentoFieldColors(),
+                    trailingIcon = {
+                        if (state.inputUrl.isNotEmpty()) {
+                            IconButton(onClick = { vm.updateMirrorInput("") }) {
+                                Icon(Icons.Outlined.Close, "Clear", modifier = Modifier.size(16.dp))
+                            }
+                        } else {
+                            IconButton(onClick = {
+                                val pasted = clipboard.getText()?.text?.trim().orEmpty()
+                                if (pasted.isNotEmpty()) vm.updateMirrorInput(pasted)
+                            }) {
+                                Icon(Icons.Outlined.ContentPaste, "Paste", modifier = Modifier.size(16.dp))
+                            }
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+
+                Button(
+                    onClick = { vm.resolveMirrorUrl(state.inputUrl) },
+                    enabled = !state.resolving && state.inputUrl.isNotBlank(),
+                    shape = RoundedCornerShape(999.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = p.inkPill, contentColor = p.onInkPill),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    if (state.resolving) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            strokeWidth = 2.dp,
+                            color = p.onInkPill,
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(state.progressStep.ifBlank { "Resolving links…" }, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    } else {
+                        Icon(Icons.Outlined.Search, null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Extract Download Links", fontWeight = FontWeight.SemiBold)
+                    }
+                }
+
+                if (state.error != null) {
+                    PrismCard(containerColor = p.bentoRose, cornerRadius = 16.dp, contentPadding = PaddingValues(12.dp)) {
+                        Text(text = state.error, color = p.danger, fontSize = 12.sp)
+                    }
+                }
+
+                val res = state.result
+                if (res != null) {
+                    if (!res.title.isNullOrBlank() || !res.fileSize.isNullOrBlank()) {
+                        PrismCard(containerColor = p.bentoSky, cornerRadius = 20.dp, contentPadding = PaddingValues(12.dp)) {
+                            if (!res.title.isNullOrBlank()) {
+                                Text(
+                                    text = res.title,
+                                    color = p.textPrimary,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 13.sp,
+                                    maxLines = 3,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            if (!res.fileSize.isNullOrBlank()) {
+                                Spacer(Modifier.height(6.dp))
+                                PrismBadge(text = res.fileSize, color = p.textPrimary)
+                            }
+                        }
+                    }
+
+                    if (res.trace.isNotEmpty()) {
+                        Text(
+                            text = res.trace.joinToString(" → "),
+                            color = p.textTertiary,
+                            fontSize = 11.sp,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+
+                    if (res.options.isNotEmpty()) {
+                        val directCount = res.options.count { it.directDownloadable }
+                        Text(
+                            text = "Found ${res.options.size} servers • $directCount direct",
+                            color = p.textSecondary,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        LazyColumn(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .weight(1f, fill = false)
+                                .heightIn(max = 380.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            items(res.options, key = { it.downloadUrl }) { opt ->
+                                PrismCard(
+                                    containerColor = if (opt.directDownloadable) p.bentoMint else p.bentoButter,
+                                    cornerRadius = 18.dp,
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                    ) {
+                                        Text(
+                                            text = opt.serverName,
+                                            color = p.textPrimary,
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 14.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                        Spacer(Modifier.width(8.dp))
+                                        PrismBadge(
+                                            text = if (opt.directDownloadable) "DIRECT" else "WEB",
+                                            color = if (opt.directDownloadable) p.success else p.warning,
+                                        )
+                                    }
+
+                                    Spacer(Modifier.height(6.dp))
+
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Text(
+                                            text = listOfNotNull(
+                                                opt.sourceMirror,
+                                                opt.note,
+                                            ).distinct().joinToString(" • "),
+                                            color = p.textSecondary,
+                                            fontSize = 11.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                        Spacer(Modifier.width(6.dp))
+                                        BentoIconCircle(
+                                            icon = Icons.Outlined.ContentCopy,
+                                            size = 32.dp,
+                                            iconSize = 15.dp,
+                                            onClick = {
+                                                clipboard.setText(AnnotatedString(opt.downloadUrl))
+                                                vm.showToast("Link copied")
+                                            },
+                                        )
+                                        Spacer(Modifier.width(4.dp))
+
+                                        if (opt.directDownloadable) {
+                                            BentoIconCircle(
+                                                icon = Icons.Outlined.PlayArrow,
+                                                size = 32.dp,
+                                                iconSize = 17.dp,
+                                                onClick = {
+                                                    vm.openStreamPreview(
+                                                        url = opt.downloadUrl,
+                                                        title = opt.fileName ?: opt.serverName,
+                                                        referer = opt.referer,
+                                                    )
+                                                },
+                                            )
+                                            Spacer(Modifier.width(4.dp))
+                                            BentoIconCircle(
+                                                icon = Icons.Outlined.Tune,
+                                                size = 32.dp,
+                                                iconSize = 15.dp,
+                                                onClick = { vm.startResolvedOption(opt, startImmediately = false) },
+                                            )
+                                            Spacer(Modifier.width(6.dp))
+                                            Button(
+                                                onClick = { vm.startResolvedOption(opt, startImmediately = true) },
+                                                shape = RoundedCornerShape(999.dp),
+                                                colors = ButtonDefaults.buttonColors(
+                                                    containerColor = p.inkPill,
+                                                    contentColor = p.onInkPill,
+                                                ),
+                                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                            ) {
+                                                Icon(Icons.Outlined.Download, null, modifier = Modifier.size(14.dp))
+                                                Spacer(Modifier.width(4.dp))
+                                                Text("Download", fontSize = 12.sp, maxLines = 1, softWrap = false)
+                                            }
+                                        } else {
+                                            Button(
+                                                onClick = { vm.openUrlInBrowserSniffer(opt.downloadUrl) },
+                                                shape = RoundedCornerShape(999.dp),
+                                                colors = ButtonDefaults.buttonColors(
+                                                    containerColor = p.inkPill,
+                                                    contentColor = p.onInkPill,
+                                                ),
+                                                contentPadding = PaddingValues(horizontal = 11.dp, vertical = 6.dp),
+                                            ) {
+                                                Icon(Icons.Outlined.Language, null, modifier = Modifier.size(14.dp))
+                                                Spacer(Modifier.width(4.dp))
+                                                Text("Sniff", fontSize = 12.sp, maxLines = 1, softWrap = false)
+                                            }
+                                            Spacer(Modifier.width(4.dp))
+                                            BentoIconCircle(
+                                                icon = Icons.Outlined.OpenInBrowser,
+                                                size = 32.dp,
+                                                iconSize = 16.dp,
+                                                onClick = {
+                                                    runCatching {
+                                                        ctx.startActivity(
+                                                            Intent(Intent.ACTION_VIEW, Uri.parse(opt.downloadUrl))
+                                                        )
+                                                    }.onFailure { vm.showToast("Cannot open browser") }
+                                                },
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
 }

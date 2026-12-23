@@ -2,6 +2,7 @@ package dev.prism.manager.ui.screens
 
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -21,6 +22,11 @@ import androidx.compose.ui.unit.sp
 import dev.prism.manager.ui.Format
 import dev.prism.manager.ui.PrismUiState
 import dev.prism.manager.ui.PrismViewModel
+import dev.prism.manager.ui.components.BentoIconCircle
+import dev.prism.manager.ui.components.PrismCard
+import dev.prism.manager.ui.components.PrismScreenHeader
+import dev.prism.manager.ui.components.PrismSectionTitle
+import dev.prism.manager.ui.components.bentoFieldColors
 import dev.prism.manager.ui.jsonArrayToList
 import dev.prism.manager.ui.optStr
 import dev.prism.manager.ui.theme.LocalPrismPalette
@@ -63,32 +69,44 @@ fun SendScreen(
         }
     }
 
-    LazyColumn(
+    Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(p.canvas),
-        contentPadding = PaddingValues(14.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+            .background(p.canvas)
     ) {
-        item {
-            Surface(color = p.raised, shape = RoundedCornerShape(14.dp)) {
-                Column(modifier = Modifier.padding(14.dp)) {
+        PrismScreenHeader(
+            title = "Prism Send",
+            subtitle = if (running) "Discoverable as $alias on Wi-Fi" else "LocalSend v2 peer-to-peer transfer",
+            icon = Icons.Outlined.NearMe,
+            badgeText = if (running) "ONLINE" else "OFFLINE",
+            badgeColor = if (running) p.success else p.textTertiary,
+        )
+
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(14.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            item {
+                PrismCard(
+                    containerColor = if (running) p.bentoMint else p.raised,
+                ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(
-                            Icons.Outlined.NearMe,
-                            null,
+                        BentoIconCircle(
+                            icon = Icons.Outlined.WifiTethering,
                             tint = if (running) p.success else p.textSecondary,
+                            size = 40.dp,
                         )
-                        Spacer(Modifier.width(10.dp))
+                        Spacer(Modifier.width(12.dp))
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                "Prism Send (LocalSend v2)",
+                                if (running) "Discovery Active" else "Start Local Discovery",
                                 color = p.textPrimary,
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 16.sp,
                             )
                             Text(
-                                if (running) "Discoverable as $alias" else "Offline • Tap Start to share on Wi-Fi",
+                                if (running) "Visible to Prism & LocalSend v2 devices" else "Share files & links over Wi-Fi",
                                 color = p.textSecondary,
                                 fontSize = 12.sp,
                             )
@@ -99,14 +117,14 @@ fun SendScreen(
                         )
                     }
                     if (running) {
-                        Spacer(Modifier.height(10.dp))
+                        Spacer(Modifier.height(12.dp))
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            OutlinedButton(onClick = { vm.sendRefresh() }) {
+                            FilledTonalButton(onClick = { vm.sendRefresh() }, shape = RoundedCornerShape(999.dp)) {
                                 Icon(Icons.Outlined.Refresh, null, modifier = Modifier.size(16.dp))
                                 Spacer(Modifier.width(4.dp))
                                 Text("Scan")
                             }
-                            OutlinedButton(onClick = { showAddDialog = true }) {
+                            FilledTonalButton(onClick = { showAddDialog = true }, shape = RoundedCornerShape(999.dp)) {
                                 Icon(Icons.Outlined.AddLink, null, modifier = Modifier.size(16.dp))
                                 Spacer(Modifier.width(4.dp))
                                 Text("Add IP")
@@ -115,17 +133,13 @@ fun SendScreen(
                     }
                 }
             }
-        }
 
-        // Nearby Devices
-        item {
-            Surface(color = p.raised, shape = RoundedCornerShape(14.dp)) {
-                Column(modifier = Modifier.padding(14.dp)) {
-                    Text(
-                        "Nearby Devices (${devices.size})",
-                        color = p.textPrimary,
-                        fontWeight = FontWeight.SemiBold,
-                        fontSize = 14.sp,
+            // Nearby Devices
+            item {
+                PrismCard {
+                    PrismSectionTitle(
+                        title = "Nearby Devices (${devices.size})",
+                        icon = Icons.Outlined.Devices,
                     )
                     Spacer(Modifier.height(8.dp))
                     if (devices.isEmpty()) {
@@ -139,93 +153,102 @@ fun SendScreen(
                         devices.forEach { d ->
                             val id = d.optString("id")
                             val checked = id in selectedDevices
-                            Row(
+                            Surface(
+                                color = if (checked) p.accent.copy(alpha = 0.12f) else p.sunken,
+                                shape = RoundedCornerShape(10.dp),
+                                border = BorderStroke(1.dp, if (checked) p.accent.copy(alpha = 0.35f) else p.borderSubtle),
                                 modifier = Modifier
                                     .fillMaxWidth()
+                                    .padding(vertical = 3.dp)
                                     .clickable {
                                         selectedDevices = if (checked) selectedDevices - id else selectedDevices + id
-                                    }
-                                    .padding(vertical = 6.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Checkbox(
-                                    checked = checked,
-                                    onCheckedChange = { on ->
-                                        selectedDevices = if (on) selectedDevices + id else selectedDevices - id
                                     },
-                                )
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        d.optString("alias", d.optString("ip")),
-                                        color = p.textPrimary,
-                                        fontWeight = FontWeight.Medium,
-                                        fontSize = 14.sp,
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Checkbox(
+                                        checked = checked,
+                                        onCheckedChange = { on ->
+                                            selectedDevices = if (on) selectedDevices + id else selectedDevices - id
+                                        },
                                     )
-                                    Text(
-                                        "${d.optString("ip")}:${d.optInt("port")} • ${d.optString("deviceType")}",
-                                        color = p.textSecondary,
-                                        fontSize = 11.sp,
-                                    )
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            d.optString("alias", d.optString("ip")),
+                                            color = p.textPrimary,
+                                            fontWeight = FontWeight.Medium,
+                                            fontSize = 14.sp,
+                                        )
+                                        Text(
+                                            "${d.optString("ip")}:${d.optInt("port")} • ${d.optString("deviceType")}",
+                                            color = p.textSecondary,
+                                            fontSize = 11.sp,
+                                        )
+                                    }
                                 }
                             }
                         }
                     }
                 }
             }
-        }
 
-        // Send Actions
-        item {
-            Surface(color = p.raised, shape = RoundedCornerShape(14.dp)) {
-                Column(modifier = Modifier.padding(14.dp)) {
-                    Text("Send to Selected", color = p.textPrimary, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
-                    Spacer(Modifier.height(8.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Button(
-                            onClick = { filePicker.launch(arrayOf("*/*")) },
-                            enabled = running && selectedDevices.isNotEmpty(),
-                            modifier = Modifier.weight(1f),
-                        ) {
-                            Icon(Icons.Outlined.AttachFile, null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("Send Files")
-                        }
+            // Send Actions
+            item {
+                PrismCard(containerColor = p.bentoSky) {
+                    PrismSectionTitle(
+                        title = "Send to Selected",
+                        icon = Icons.Outlined.Send,
+                    )
+                    Spacer(Modifier.height(12.dp))
+                    Button(
+                        onClick = { filePicker.launch(arrayOf("*/*")) },
+                        enabled = running && selectedDevices.isNotEmpty(),
+                        shape = RoundedCornerShape(999.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = p.inkPill, contentColor = p.onInkPill),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Icon(Icons.Outlined.AttachFile, null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Send Files", fontWeight = FontWeight.SemiBold)
                     }
                     Spacer(Modifier.height(10.dp))
                     OutlinedTextField(
                         value = textToSend,
                         onValueChange = { textToSend = it },
                         label = { Text("Send text or link") },
+                        shape = RoundedCornerShape(16.dp),
+                        colors = bentoFieldColors(),
                         modifier = Modifier.fillMaxWidth(),
                     )
                     Spacer(Modifier.height(8.dp))
-                    OutlinedButton(
+                    FilledTonalButton(
                         onClick = {
                             vm.sendFilesOrText(selectedDevices.toList(), emptyList(), textToSend)
                             textToSend = ""
                         },
                         enabled = running && selectedDevices.isNotEmpty() && textToSend.isNotBlank(),
+                        shape = RoundedCornerShape(999.dp),
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Text("Send Text")
                     }
                 }
             }
-        }
 
-        if (transfers.isNotEmpty()) {
-            item {
-                Text("Transfers", color = p.textPrimary, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
-            }
-            items(transfers, key = { it.optString("id") }) { tr ->
-                val tid = tr.optString("id")
-                val state = tr.optString("state")
-                val done = tr.optLong("done", 0L)
-                val total = tr.optLong("total", 0L)
-                val peerAlias = tr.optJSONObject("device")?.optString("alias").orEmpty().ifBlank { "Device" }
-                val frac = if (total > 0) (done.toDouble() / total.toDouble()).toFloat().coerceIn(0f, 1f) else 0f
-                Surface(color = p.raised, shape = RoundedCornerShape(12.dp)) {
-                    Column(modifier = Modifier.padding(12.dp)) {
+            if (transfers.isNotEmpty()) {
+                item {
+                    Text("Transfers", color = p.textPrimary, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                }
+                items(transfers, key = { it.optString("id") }) { tr ->
+                    val tid = tr.optString("id")
+                    val state = tr.optString("state")
+                    val done = tr.optLong("done", 0L)
+                    val total = tr.optLong("total", 0L)
+                    val peerAlias = tr.optJSONObject("device")?.optString("alias").orEmpty().ifBlank { "Device" }
+                    val frac = if (total > 0) (done.toDouble() / total.toDouble()).toFloat().coerceIn(0f, 1f) else 0f
+                    PrismCard(cornerRadius = 12.dp, contentPadding = PaddingValues(12.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
@@ -251,47 +274,40 @@ fun SendScreen(
                     }
                 }
             }
-        }
 
-        if (history.isNotEmpty()) {
-            item {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        "History",
-                        color = p.textPrimary,
-                        fontWeight = FontWeight.SemiBold,
-                        fontSize = 14.sp,
-                        modifier = Modifier.weight(1f),
-                    )
-                    TextButton(onClick = { vm.sendClearHistory() }) { Text("Clear") }
-                }
-            }
-            items(history.take(20)) { h ->
-                val names = dev.prism.manager.ui.jsonArrayToStringList(h.optJSONArray("names")).joinToString(", ")
-                val summary = h.optStr("text").ifBlank { names }.ifBlank { h.optStr("device") }
-                val okLabel = if (h.optBoolean("ok", true)) "Done" else "Failed"
-                Surface(color = p.raised, shape = RoundedCornerShape(10.dp)) {
+            if (history.isNotEmpty()) {
+                item {
                     Row(
-                        modifier = Modifier.fillMaxWidth().padding(10.dp),
+                        modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                summary,
-                                color = p.textPrimary,
-                                fontSize = 13.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            Text(
-                                "${h.optString("direction")} • ${h.optString("device")} • $okLabel • ${Format.bytes(h.optLong("total"))}",
-                                color = p.textSecondary,
-                                fontSize = 11.sp,
-                            )
-                        }
+                        Text(
+                            "History",
+                            color = p.textPrimary,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 14.sp,
+                            modifier = Modifier.weight(1f),
+                        )
+                        TextButton(onClick = { vm.sendClearHistory() }) { Text("Clear") }
+                    }
+                }
+                items(history.take(20)) { h ->
+                    val names = dev.prism.manager.ui.jsonArrayToStringList(h.optJSONArray("names")).joinToString(", ")
+                    val summary = h.optStr("text").ifBlank { names }.ifBlank { h.optStr("device") }
+                    val okLabel = if (h.optBoolean("ok", true)) "Done" else "Failed"
+                    PrismCard(cornerRadius = 12.dp, contentPadding = PaddingValues(11.dp)) {
+                        Text(
+                            summary,
+                            color = p.textPrimary,
+                            fontSize = 13.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            "${h.optString("direction")} • ${h.optString("device")} • $okLabel • ${Format.bytes(h.optLong("total"))}",
+                            color = p.textSecondary,
+                            fontSize = 11.sp,
+                        )
                     }
                 }
             }

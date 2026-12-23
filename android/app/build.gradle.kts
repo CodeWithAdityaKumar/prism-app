@@ -12,8 +12,8 @@ android {
         applicationId = "dev.prism.manager"
         minSdk = 26
         targetSdk = 37
-        versionCode = 142
-        versionName = "1.4.2"
+        versionCode = 143
+        versionName = "1.4.3"
 
         ndk {
             abiFilters += listOf("arm64-v8a")
@@ -68,6 +68,11 @@ dependencies {
     implementation(libs.androidx.documentfile)
     implementation(libs.ffmpeg.kit)
     implementation(libs.rustls.platform.verifier)
+    implementation(libs.media3.exoplayer)
+    implementation(libs.media3.exoplayer.hls)
+    implementation(libs.media3.exoplayer.dash)
+    implementation(libs.media3.datasource)
+    implementation(libs.media3.common)
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20250107")
     debugImplementation(libs.androidx.compose.ui.tooling)

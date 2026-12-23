@@ -11,7 +11,11 @@ import androidx.core.content.FileProvider
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import dev.prism.manager.PrismApplication
+import dev.prism.manager.core.CloudLinkResolver
 import dev.prism.manager.core.PrismBridge
+import dev.prism.manager.ui.player.MediaKind
+import dev.prism.manager.ui.player.MediaViewerSupport
+import dev.prism.manager.ui.player.MediaViewerTarget
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -50,6 +54,9 @@ data class PrismUiState(
     val activeDetails: JSONObject? = null,
     val torrentInspect: TorrentInspectUi? = null,
     val videoTab: VideoTabState = VideoTabState(),
+    val mirrorResolver: MirrorResolverState = MirrorResolverState(),
+    val viewerTarget: MediaViewerTarget? = null,
+    val browserNavigateUrl: String? = null,
     val toast: String? = null,
     val activeTab: Int = 0, // 0=Downloads, 1=Video/Browser, 2=Send, 3=Tools, 4=Settings
     val filterMode: String = "all", // all, active, paused, completed, trash, or cat:<id> / q:<id>
@@ -67,6 +74,15 @@ data class VideoTabState(
     val entryProbes: Map<String, JSONObject> = emptyMap(),
     val entryErrors: Map<String, String> = emptyMap(),
     val entryLoading: Set<String> = emptySet(),
+)
+
+data class MirrorResolverState(
+    val visible: Boolean = false,
+    val inputUrl: String = "",
+    val resolving: Boolean = false,
+    val progressStep: String = "",
+    val error: String? = null,
+    val result: CloudLinkResolver.ResolvedLinkBundle? = null,
 )
 
 data class GrabberLiveState(
@@ -379,6 +395,8 @@ class PrismViewModel(application: Application) : AndroidViewModel(application) {
                 val url = extractFirstLink(text) ?: return
                 if (url.startsWith("magnet:", ignoreCase = true)) {
                     inspectTorrentUrl(url)
+                } else if (CloudLinkResolver.isLikelyCloudOrMirrorUrl(url)) {
+                    openMirrorResolver(url)
                 } else if (isLikelyVideoPage(url)) {
                     openUrlInVideoTab(url)
                 } else {
@@ -392,7 +410,9 @@ class PrismViewModel(application: Application) : AndroidViewModel(application) {
                 if (scheme == "magnet") {
                     inspectTorrentUrl(url)
                 } else if (scheme == "http" || scheme == "https") {
-                    if (isLikelyVideoPage(url)) {
+                    if (CloudLinkResolver.isLikelyCloudOrMirrorUrl(url)) {
+                        openMirrorResolver(url)
+                    } else if (isLikelyVideoPage(url)) {
                         openUrlInVideoTab(url)
                     } else {
                         addUrl(url)
@@ -425,6 +445,111 @@ class PrismViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     // ---- Downloads & Capture ----
+    fun openMirrorResolver(initialUrl: String? = null) {
+        val clean = initialUrl?.trim().orEmpty()
+        _ui.update {
+            it.copy(
+                mirrorResolver = MirrorResolverState(
+                    visible = true,
+                    inputUrl = clean,
+                    resolving = clean.isNotBlank(),
+                    progressStep = if (clean.isNotBlank()) "Starting extraction…" else "",
+                )
+            )
+        }
+        if (clean.isNotBlank()) {
+            resolveMirrorUrl(clean)
+        }
+    }
+
+    fun updateMirrorInput(text: String) {
+        _ui.update { it.copy(mirrorResolver = it.mirrorResolver.copy(inputUrl = text)) }
+    }
+
+    fun dismissMirrorResolver() {
+        _ui.update { it.copy(mirrorResolver = MirrorResolverState()) }
+    }
+
+    fun resolveMirrorUrl(url: String) {
+        val target = url.trim()
+        if (target.isEmpty()) return
+        _ui.update {
+            it.copy(
+                mirrorResolver = it.mirrorResolver.copy(
+                    visible = true,
+                    inputUrl = target,
+                    resolving = true,
+                    progressStep = "Connecting…",
+                    error = null,
+                    result = null,
+                )
+            )
+        }
+        viewModelScope.launch {
+            runCatching {
+                CloudLinkResolver.resolve(target) { step ->
+                    _ui.update { st ->
+                        st.copy(mirrorResolver = st.mirrorResolver.copy(progressStep = step))
+                    }
+                }
+            }.onSuccess { bundle ->
+                val noLinksMsg = if (bundle.options.isEmpty()) {
+                    "No downloadable links found on this page."
+                } else null
+                _ui.update { st ->
+                    st.copy(
+                        mirrorResolver = st.mirrorResolver.copy(
+                            resolving = false,
+                            progressStep = "",
+                            error = noLinksMsg,
+                            result = bundle,
+                        )
+                    )
+                }
+            }.onFailure { err ->
+                _ui.update { st ->
+                    st.copy(
+                        mirrorResolver = st.mirrorResolver.copy(
+                            resolving = false,
+                            progressStep = "",
+                            error = err.message ?: "Failed to extract links",
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    fun startResolvedOption(
+        option: CloudLinkResolver.DownloadServerOption,
+        startImmediately: Boolean = true,
+    ) {
+        if (startImmediately) {
+            _ui.update { it.copy(mirrorResolver = it.mirrorResolver.copy(visible = false)) }
+        }
+        addUrl(
+            url = option.downloadUrl,
+            referer = option.referer,
+            fileName = option.fileName,
+            bypassCloudResolver = true,
+            autoStart = startImmediately,
+        )
+    }
+
+    fun openUrlInBrowserSniffer(url: String) {
+        _ui.update {
+            it.copy(
+                activeTab = 1,
+                browserNavigateUrl = url,
+                mirrorResolver = it.mirrorResolver.copy(visible = false),
+            )
+        }
+    }
+
+    fun consumeBrowserNavigateUrl() {
+        _ui.update { it.copy(browserNavigateUrl = null) }
+    }
+
     fun addUrl(
         url: String,
         referer: String? = null,
@@ -433,10 +558,17 @@ class PrismViewModel(application: Application) : AndroidViewModel(application) {
         fileName: String? = null,
         cookies: String? = null,
         userAgent: String? = null,
+        bypassCloudResolver: Boolean = false,
+        autoStart: Boolean = false,
     ) {
+        val cleanUrl = url.trim()
+        if (!bypassCloudResolver && CloudLinkResolver.isLikelyCloudOrMirrorUrl(cleanUrl)) {
+            openMirrorResolver(cleanUrl)
+            return
+        }
         viewModelScope.launch {
             runCatching {
-                val args = JSONObject().put("url", url)
+                val args = JSONObject().put("url", cleanUrl)
                 if (!referer.isNullOrBlank()) args.put("referer", referer)
                 if (!username.isNullOrBlank()) args.put("username", username)
                 if (!password.isNullOrBlank()) args.put("password", password)
@@ -445,8 +577,20 @@ class PrismViewModel(application: Application) : AndroidViewModel(application) {
                 if (!userAgent.isNullOrBlank()) args.put("userAgent", userAgent)
                 val cap = PrismBridge.invokeJson("addUrl", args)
                 if (cap.optStr("kind") == "video") {
-                    val vUrl = cap.optStr("url").ifBlank { url }
+                    val vUrl = cap.optStr("url").ifBlank { cleanUrl }
                     openUrlInVideoTab(vUrl)
+                } else if (autoStart) {
+                    val id = cap.optString("id")
+                    val resolvedName = fileName?.takeIf { it.isNotBlank() } ?: cap.optString("fileName")
+                    val body = JSONObject()
+                        .put("id", id)
+                        .put("mode", JSONObject().put("type", "now"))
+                    if (resolvedName.isNotBlank()) body.put("fileName", resolvedName)
+                    cap.optString("saveDir").takeIf { it.isNotBlank() }?.let { body.put("saveDir", it) }
+                    cap.optString("category").takeIf { it.isNotBlank() }?.let { body.put("category", it) }
+                    PrismBridge.invokeJson("confirmCapture", body)
+                    _ui.update { it.copy(activeTab = 0) }
+                    showToast("Download started${if (resolvedName.isNotBlank()) ": $resolvedName" else ""}")
                 } else {
                     _ui.update { st -> st.copy(captures = st.captures + (cap.optString("id") to cap)) }
                 }
@@ -1028,7 +1172,188 @@ class PrismViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun openDownloadPreview(item: JSONObject) {
+        val id = item.optString("id")
+        val prog = _ui.value.progress[id]
+        val saveDir = item.optString("saveDir")
+        val fileName = item.optNullableStr("fileName") ?: item.optStr("url").substringAfterLast('/').ifBlank { "download" }
+        val finalFile = if (saveDir.isNotBlank()) File(saveDir, fileName) else null
+        val partFile = if (saveDir.isNotBlank()) File(saveDir, "$fileName.prismpart") else null
+        val downloaded = prog?.optLong("downloaded") ?: item.optLong("downloaded", 0L)
+        val total = when {
+            prog != null && !prog.isNull("size") -> prog.optLong("size")
+            !item.isNull("size") -> item.optLong("size")
+            else -> null
+        }
+
+        when {
+            finalFile != null && finalFile.exists() -> {
+                _ui.update {
+                    it.copy(
+                        viewerTarget = MediaViewerTarget(
+                            title = fileName,
+                            localPath = finalFile.absolutePath,
+                            isPartial = false,
+                            downloadedBytes = finalFile.length(),
+                            totalBytes = total ?: finalFile.length(),
+                        )
+                    )
+                }
+            }
+            partFile != null && partFile.exists() -> {
+                _ui.update {
+                    it.copy(
+                        viewerTarget = MediaViewerTarget(
+                            title = fileName,
+                            localPath = partFile.absolutePath,
+                            streamUrl = item.optNullableStr("finalUrl") ?: item.optNullableStr("url"),
+                            isPartial = true,
+                            downloadedBytes = downloaded.coerceAtLeast(1L),
+                            totalBytes = total,
+                        )
+                    )
+                }
+            }
+            else -> {
+                val url = item.optNullableStr("finalUrl") ?: item.optNullableStr("url")
+                if (url != null && item.optString("kind") == "video" && isLikelyVideoPage(url)) {
+                    viewModelScope.launch {
+                        showToast("Loading stream…")
+                        runCatching { probeVideo(url) }
+                            .onSuccess { probe ->
+                                val choices = jsonArrayToList(probe.optJSONArray("choices"))
+                                val chosen = choices.firstOrNull { it.optString("kind") != "audio" }
+                                    ?: choices.firstOrNull()
+                                if (chosen != null) {
+                                    openVideoChoicePreview(probe, chosen, fileName)
+                                } else {
+                                    showToast("No playable streams found")
+                                }
+                            }
+                            .onFailure { showToast(it.message ?: "Failed to load stream") }
+                    }
+                    return
+                }
+                val extKind = url?.let { MediaViewerSupport.detectMediaKind(fileName, it) }
+                if (url != null && extKind != null && extKind != MediaKind.OTHER && url.startsWith("http")) {
+                    _ui.update {
+                        it.copy(
+                            viewerTarget = MediaViewerTarget(
+                                title = fileName,
+                                streamUrl = url,
+                                isPartial = false,
+                                totalBytes = total,
+                            )
+                        )
+                    }
+                } else {
+                    showToast("No downloaded data on disk yet")
+                }
+            }
+        }
+    }
+
+    fun openVideoChoicePreview(
+        probe: JSONObject,
+        choice: JSONObject,
+        fallbackTitle: String = "Video Stream",
+    ) {
+        val formats = jsonArrayToList(probe.optJSONArray("formats"))
+        val byId = formats.associateBy { it.optString("formatId") }
+        val isAudio = choice.optString("kind") == "audio"
+        val title = probe.optStr("title").ifBlank { fallbackTitle }
+
+        val muxedFmt = choice.optNullableStr("formatId")?.let { byId[it] }
+        val videoFmt = choice.optNullableStr("videoFormatId")?.let { byId[it] }
+        val audioFmt = choice.optNullableStr("audioFormatId")?.let { byId[it] }
+
+        val primaryFmt = when {
+            isAudio -> audioFmt ?: muxedFmt ?: formats.firstOrNull { it.optString("kind") == "audio" && it.optNullableStr("url") != null }
+            videoFmt != null -> videoFmt
+            muxedFmt != null -> muxedFmt
+            else -> formats.firstOrNull { it.optNullableStr("url") != null }
+        }
+        val mainUrl = primaryFmt?.optNullableStr("url")
+        if (mainUrl.isNullOrBlank()) {
+            showToast("No stream URL available for this quality")
+            return
+        }
+
+        val secondaryAudioUrl = if (!isAudio && videoFmt != null) audioFmt?.optNullableStr("url") else null
+        val hdrObj = primaryFmt.optJSONObject("httpHeaders")
+        val headers = buildMap {
+            if (hdrObj != null) {
+                hdrObj.keys().forEach { k ->
+                    val v = hdrObj.optString(k, "")
+                    if (v.isNotBlank()) put(k, v)
+                }
+            }
+        }
+
+        openStreamPreview(
+            url = mainUrl,
+            title = title,
+            audioUrl = secondaryAudioUrl,
+            headers = headers,
+            kindOverride = if (isAudio) MediaKind.AUDIO else MediaKind.VIDEO,
+        )
+    }
+
+    fun openStreamPreview(
+        url: String,
+        title: String,
+        referer: String? = null,
+        mimeHint: String? = null,
+        audioUrl: String? = null,
+        headers: Map<String, String> = emptyMap(),
+        kindOverride: MediaKind? = null,
+    ) {
+        if (url.isBlank()) return
+        _ui.update {
+            it.copy(
+                viewerTarget = MediaViewerTarget(
+                    title = title.ifBlank { "Stream Preview" },
+                    streamUrl = url,
+                    audioStreamUrl = audioUrl,
+                    referer = referer,
+                    extraHeaders = headers,
+                    isPartial = false,
+                    mimeHint = mimeHint,
+                    kindOverride = kindOverride,
+                )
+            )
+        }
+    }
+
+    fun dismissMediaViewer() {
+        _ui.update { it.copy(viewerTarget = null) }
+    }
+
     fun openLocalPath(path: String) {
+        val file = File(path)
+        if (!file.exists()) {
+            showToast("File not found on disk")
+            return
+        }
+        val kind = MediaViewerSupport.detectMediaKind(file.name, path)
+        if (kind != MediaKind.OTHER) {
+            _ui.update {
+                it.copy(
+                    viewerTarget = MediaViewerTarget(
+                        title = file.name,
+                        localPath = file.absolutePath,
+                        isPartial = false,
+                        downloadedBytes = file.length(),
+                        totalBytes = file.length(),
+                    )
+                )
+            }
+            return
+        }
+        openExternalLocalPath(path)
+    }
+
+    fun openExternalLocalPath(path: String) {
         val ctx = getApplication<Application>()
         val file = File(path)
         if (!file.exists()) {

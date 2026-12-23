@@ -11,26 +11,41 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Build
+import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.NearMe
+import androidx.compose.material.icons.filled.OndemandVideo
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import dev.prism.manager.ui.PrismViewModel
+import dev.prism.manager.ui.isActiveStatus
+import dev.prism.manager.ui.player.PrismMediaViewerDialog
 import dev.prism.manager.ui.screens.*
 import dev.prism.manager.ui.sheets.*
 import dev.prism.manager.ui.theme.LocalPrismPalette
+import dev.prism.manager.ui.theme.PrismSpectrum
 import dev.prism.manager.ui.theme.PrismTheme
 
 class MainActivity : ComponentActivity() {
@@ -117,37 +132,88 @@ private fun PrismAppScaffold(
         containerColor = p.canvas,
         snackbarHost = { SnackbarHost(snackbarHostState) },
         bottomBar = {
-            NavigationBar(containerColor = p.base) {
-                NavigationBarItem(
-                    selected = ui.activeTab == 0,
-                    onClick = { vm.selectTab(0) },
-                    icon = { Icon(Icons.Outlined.Download, null) },
-                    label = { Text("Downloads", maxLines = 1, softWrap = false, fontSize = 11.sp) },
-                )
-                NavigationBarItem(
-                    selected = ui.activeTab == 1,
-                    onClick = { vm.selectTab(1) },
-                    icon = { Icon(Icons.Outlined.OndemandVideo, null) },
-                    label = { Text("Video", maxLines = 1, softWrap = false, fontSize = 11.sp) },
-                )
-                NavigationBarItem(
-                    selected = ui.activeTab == 2,
-                    onClick = { vm.selectTab(2) },
-                    icon = { Icon(Icons.Outlined.NearMe, null) },
-                    label = { Text("Send", maxLines = 1, softWrap = false, fontSize = 11.sp) },
-                )
-                NavigationBarItem(
-                    selected = ui.activeTab == 3,
-                    onClick = { vm.selectTab(3) },
-                    icon = { Icon(Icons.Outlined.Build, null) },
-                    label = { Text("Tools", maxLines = 1, softWrap = false, fontSize = 11.sp) },
-                )
-                NavigationBarItem(
-                    selected = ui.activeTab == 4,
-                    onClick = { vm.selectTab(4) },
-                    icon = { Icon(Icons.Outlined.Settings, null) },
-                    label = { Text("Settings", maxLines = 1, softWrap = false, fontSize = 11.sp) },
-                )
+            val activeCount = remember(ui.items, ui.progress) {
+                ui.items.count { item ->
+                    if (item.optBoolean("trashed", false)) return@count false
+                    val id = item.optString("id")
+                    val st = ui.progress[id]?.optString("status")
+                        ?.takeIf { it.isNotBlank() } ?: item.optString("status", "idle")
+                    isActiveStatus(st)
+                }
+            }
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 24.dp, vertical = 10.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Surface(
+                    color = p.base,
+                    shape = RoundedCornerShape(999.dp),
+                    shadowElevation = 10.dp,
+                    border = BorderStroke(1.dp, p.borderSubtle),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .padding(horizontal = 8.dp, vertical = 6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        val tabs = listOf(
+                            Triple(0, Icons.Filled.Download, Icons.Outlined.Download),
+                            Triple(1, Icons.Filled.OndemandVideo, Icons.Outlined.OndemandVideo),
+                            Triple(2, Icons.Filled.NearMe, Icons.Outlined.NearMe),
+                            Triple(3, Icons.Filled.Build, Icons.Outlined.Build),
+                            Triple(4, Icons.Filled.Settings, Icons.Outlined.Settings),
+                        )
+                        tabs.forEach { (idx, filledIcon, outlinedIcon) ->
+                            val selected = ui.activeTab == idx
+                            Box(
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .clip(CircleShape)
+                                    .background(if (selected) p.inkPill else androidx.compose.ui.graphics.Color.Transparent)
+                                    .clickable { vm.selectTab(idx) },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                if (idx == 0 && activeCount > 0) {
+                                    BadgedBox(
+                                        badge = {
+                                            Badge(
+                                                containerColor = PrismSpectrum.Rose,
+                                                contentColor = androidx.compose.ui.graphics.Color.White,
+                                            ) {
+                                                Text("$activeCount", fontSize = 9.sp)
+                                            }
+                                        }
+                                    ) {
+                                        Icon(
+                                            imageVector = if (selected) filledIcon else outlinedIcon,
+                                            contentDescription = "Downloads",
+                                            tint = if (selected) p.onInkPill else p.textSecondary,
+                                            modifier = Modifier.size(22.dp),
+                                        )
+                                    }
+                                } else {
+                                    val label = when (idx) {
+                                        0 -> "Downloads"
+                                        1 -> "Video"
+                                        2 -> "Send"
+                                        3 -> "Tools"
+                                        else -> "Settings"
+                                    }
+                                    Icon(
+                                        imageVector = if (selected) filledIcon else outlinedIcon,
+                                        contentDescription = label,
+                                        tint = if (selected) p.onInkPill else p.textSecondary,
+                                        modifier = Modifier.size(22.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
             }
         },
     ) { padding ->
@@ -222,6 +288,7 @@ private fun PrismAppScaffold(
                             ui = ui,
                             vm = vm,
                             onOpenAddUrl = { showAddUrl = true },
+                            onOpenMirrorExtractor = { vm.openMirrorResolver() },
                             onOpenBatch = { showBatchCreate = true },
                             onOpenTorrent = { torrentUrlInput = ""; showTorrentUrl = true },
                             onOpenHuggingFace = { showHuggingFace = true },
@@ -294,6 +361,14 @@ private fun PrismAppScaffold(
 
     ui.batches.values.firstOrNull()?.let { batch ->
         BatchConfirmDialog(batch = batch, vm = vm)
+    }
+
+    if (ui.mirrorResolver.visible) {
+        MirrorResolverDialog(state = ui.mirrorResolver, vm = vm)
+    }
+
+    ui.viewerTarget?.let { target ->
+        PrismMediaViewerDialog(target = target, vm = vm)
     }
 
     ui.torrentInspect?.let { ti ->

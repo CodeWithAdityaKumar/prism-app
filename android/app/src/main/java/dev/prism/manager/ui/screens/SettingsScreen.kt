@@ -11,6 +11,8 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -19,10 +21,15 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import dev.prism.manager.ui.Format
 import dev.prism.manager.ui.PrismUiState
 import dev.prism.manager.ui.PrismViewModel
+import dev.prism.manager.ui.components.BentoPillChip
+import dev.prism.manager.ui.components.PrismCard
+import dev.prism.manager.ui.components.PrismScreenHeader
+import dev.prism.manager.ui.components.PrismSectionTitle
+import dev.prism.manager.ui.components.bentoFieldColors
 import dev.prism.manager.ui.theme.LocalPrismPalette
+import dev.prism.manager.ui.theme.accentColorFor
 import org.json.JSONObject
 
 @Composable
@@ -34,7 +41,6 @@ fun SettingsScreen(
     val ctx = LocalContext.current
     val appearance = ui.settings.optJSONObject("appearance") ?: JSONObject()
     val downloads = ui.settings.optJSONObject("downloads") ?: JSONObject()
-    val connection = ui.settings.optJSONObject("connection") ?: JSONObject()
     val archives = ui.settings.optJSONObject("archives") ?: JSONObject()
     val clipboard = ui.settings.optJSONObject("clipboard") ?: JSONObject()
     val hf = ui.settings.optJSONObject("huggingFace") ?: JSONObject()
@@ -58,114 +64,146 @@ fun SettingsScreen(
         Environment.isExternalStorageManager()
     } else true
 
-    LazyColumn(
+    Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(p.canvas),
-        contentPadding = PaddingValues(14.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+            .background(p.canvas)
     ) {
-        if (!hasAllFilesAccess && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            item {
-                Surface(color = p.warning.copy(alpha = 0.14f), shape = RoundedCornerShape(14.dp)) {
-                    Column(modifier = Modifier.padding(14.dp)) {
-                        Text("Storage Permission Recommended", color = p.warning, fontWeight = FontWeight.Bold)
-                        Spacer(Modifier.height(4.dp))
+        PrismScreenHeader(
+            title = "Settings",
+            subtitle = "Prism v${ui.version} • Android ARM64",
+            icon = Icons.Outlined.Settings,
+        )
+
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            if (!hasAllFilesAccess && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                item {
+                    PrismCard(containerColor = p.bentoButter) {
+                        PrismSectionTitle(
+                            title = "Storage Permission Recommended",
+                            icon = Icons.Outlined.FolderOpen,
+                            accentColor = p.warning,
+                        )
+                        Spacer(Modifier.height(8.dp))
                         Text(
-                            "Grant All Files Access so Prism can write multi-segment downloads directly to /storage/emulated/0/Download.",
+                            "Grant All Files Access so Prism can write downloads directly to /storage/emulated/0/Download.",
                             color = p.textPrimary,
                             fontSize = 12.sp,
                         )
-                        Spacer(Modifier.height(8.dp))
-                        Button(onClick = {
-                            runCatching {
-                                val intent = Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION).apply {
-                                    data = Uri.parse("package:${ctx.packageName}")
+                        Spacer(Modifier.height(10.dp))
+                        Button(
+                            onClick = {
+                                runCatching {
+                                    val intent = Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION).apply {
+                                        data = Uri.parse("package:${ctx.packageName}")
+                                    }
+                                    ctx.startActivity(intent)
                                 }
-                                ctx.startActivity(intent)
-                            }
-                        }) {
-                            Text("Grant All Files Access")
+                            },
+                            shape = RoundedCornerShape(999.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = p.inkPill, contentColor = p.onInkPill),
+                        ) {
+                            Text("Grant Access")
                         }
                     }
                 }
             }
-        }
 
-        // Appearance
-        item {
-            Surface(color = p.raised, shape = RoundedCornerShape(14.dp)) {
-                Column(modifier = Modifier.padding(14.dp)) {
-                    Text("Appearance", color = p.textPrimary, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
-                    Spacer(Modifier.height(8.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            // Appearance
+            item {
+                PrismCard {
+                    PrismSectionTitle(
+                        title = "Appearance",
+                        subtitle = "Theme mode & accent spectrum",
+                        icon = Icons.Outlined.Palette,
+                    )
+                    Spacer(Modifier.height(12.dp))
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
                         listOf("system" to "System", "dark" to "Dark", "light" to "Light").forEach { (k, label) ->
-                            FilterChip(
+                            BentoPillChip(
+                                label = label,
                                 selected = theme == k,
                                 onClick = {
                                     vm.updateSettings(JSONObject().put("appearance", JSONObject().put("theme", k)))
                                 },
-                                label = { Text(label) },
                             )
                         }
                     }
                     Spacer(Modifier.height(8.dp))
                     Row(
                         modifier = Modifier.horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         listOf("prism", "cyan", "emerald", "amber", "rose", "graphite").forEach { a ->
-                            FilterChip(
+                            BentoPillChip(
+                                label = a.replaceFirstChar { it.uppercase() },
                                 selected = accent == a,
+                                leadingDotColor = accentColorFor(a),
                                 onClick = {
                                     vm.updateSettings(JSONObject().put("appearance", JSONObject().put("accent", a)))
                                 },
-                                label = { Text(a.replaceFirstChar { it.uppercase() }) },
                             )
                         }
                     }
                 }
             }
-        }
 
-        // Downloads & Engine
-        item {
-            Surface(color = p.raised, shape = RoundedCornerShape(14.dp)) {
-                Column(modifier = Modifier.padding(14.dp)) {
-                    Text("Downloads & Engine", color = p.textPrimary, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
-                    Spacer(Modifier.height(8.dp))
+            // Downloads & Engine (clean 2-column layout so labels never wrap)
+            item {
+                PrismCard {
+                    PrismSectionTitle(
+                        title = "Downloads & Engine",
+                        icon = Icons.Outlined.Speed,
+                    )
+                    Spacer(Modifier.height(12.dp))
                     OutlinedTextField(
                         value = defaultDir,
                         onValueChange = { defaultDir = it },
-                        label = { Text("Default download folder") },
+                        label = { Text("Default download folder", maxLines = 1) },
                         singleLine = true,
+                        shape = RoundedCornerShape(16.dp),
+                        colors = bentoFieldColors(),
                         modifier = Modifier.fillMaxWidth(),
                     )
-                    Spacer(Modifier.height(8.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Spacer(Modifier.height(10.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         OutlinedTextField(
                             value = maxConns,
                             onValueChange = { maxConns = it },
-                            label = { Text("Connections (1-32)") },
+                            label = { Text("Connections (1–32)", maxLines = 1) },
                             singleLine = true,
+                            shape = RoundedCornerShape(16.dp),
+                            colors = bentoFieldColors(),
                             modifier = Modifier.weight(1f),
                         )
                         OutlinedTextField(
                             value = maxSimultaneous,
                             onValueChange = { maxSimultaneous = it },
-                            label = { Text("Parallel jobs") },
+                            label = { Text("Parallel jobs", maxLines = 1) },
                             singleLine = true,
-                            modifier = Modifier.weight(1f),
-                        )
-                        OutlinedTextField(
-                            value = speedLimitMb,
-                            onValueChange = { speedLimitMb = it },
-                            label = { Text("Limit MB/s") },
-                            singleLine = true,
+                            shape = RoundedCornerShape(16.dp),
+                            colors = bentoFieldColors(),
                             modifier = Modifier.weight(1f),
                         )
                     }
-                    Spacer(Modifier.height(8.dp))
+                    Spacer(Modifier.height(10.dp))
+                    OutlinedTextField(
+                        value = speedLimitMb,
+                        onValueChange = { speedLimitMb = it },
+                        label = { Text("Speed limit MB/s (0 = unlimited)", maxLines = 1) },
+                        singleLine = true,
+                        shape = RoundedCornerShape(16.dp),
+                        colors = bentoFieldColors(),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Spacer(Modifier.height(10.dp))
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text("Auto-extract finished archives", color = p.textPrimary, modifier = Modifier.weight(1f), fontSize = 13.sp)
                         Switch(
@@ -176,7 +214,7 @@ fun SettingsScreen(
                         )
                     }
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("Clipboard URL monitor (on focus)", color = p.textPrimary, modifier = Modifier.weight(1f), fontSize = 13.sp)
+                        Text("Clipboard URL monitor", color = p.textPrimary, modifier = Modifier.weight(1f), fontSize = 13.sp)
                         Switch(
                             checked = clipboard.optBoolean("enabled", true),
                             onCheckedChange = { on ->
@@ -184,7 +222,7 @@ fun SettingsScreen(
                             },
                         )
                     }
-                    Spacer(Modifier.height(8.dp))
+                    Spacer(Modifier.height(10.dp))
                     Button(
                         onClick = {
                             val conns = maxConns.toIntOrNull()?.coerceIn(1, 32) ?: 8
@@ -202,52 +240,70 @@ fun SettingsScreen(
                             )
                             vm.showToast("Saved download settings")
                         },
+                        shape = RoundedCornerShape(999.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = p.inkPill, contentColor = p.onInkPill),
                         modifier = Modifier.fillMaxWidth(),
                     ) {
-                        Text("Save Engine Settings")
+                        Text("Save Engine Settings", fontWeight = FontWeight.SemiBold)
                     }
                 }
             }
-        }
 
-        // Proxy & Hugging Face
-        item {
-            Surface(color = p.raised, shape = RoundedCornerShape(14.dp)) {
-                Column(modifier = Modifier.padding(14.dp)) {
-                    Text("Proxy & Hugging Face", color = p.textPrimary, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
-                    Spacer(Modifier.height(8.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            // Proxy & Hugging Face (scrollable single-line mode pills -> zero SOCKS5 wrap)
+            item {
+                PrismCard {
+                    PrismSectionTitle(
+                        title = "Proxy & Hugging Face",
+                        icon = Icons.Outlined.Hub,
+                    )
+                    Spacer(Modifier.height(12.dp))
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
                         listOf("none", "system", "http", "socks5").forEach { m ->
-                            FilterChip(selected = proxyMode == m, onClick = { proxyMode = m }, label = { Text(m.uppercase()) })
+                            BentoPillChip(
+                                label = m.uppercase(),
+                                selected = proxyMode == m,
+                                onClick = { proxyMode = m },
+                            )
                         }
                     }
                     if (proxyMode == "http" || proxyMode == "socks5") {
-                        Spacer(Modifier.height(6.dp))
+                        Spacer(Modifier.height(10.dp))
                         OutlinedTextField(
                             value = proxyAddress,
                             onValueChange = { proxyAddress = it },
-                            label = { Text("Proxy address (host:port)") },
+                            label = { Text("Proxy address (host:port)", maxLines = 1) },
                             singleLine = true,
+                            shape = RoundedCornerShape(16.dp),
+                            colors = bentoFieldColors(),
                             modifier = Modifier.fillMaxWidth(),
                         )
                     }
-                    Spacer(Modifier.height(8.dp))
+                    Spacer(Modifier.height(10.dp))
                     OutlinedTextField(
                         value = hfEndpoint,
                         onValueChange = { hfEndpoint = it },
-                        label = { Text("HF Mirror (blank = huggingface.co)") },
+                        label = { Text("HF Mirror URL (optional)", maxLines = 1) },
                         singleLine = true,
+                        shape = RoundedCornerShape(16.dp),
+                        colors = bentoFieldColors(),
                         modifier = Modifier.fillMaxWidth(),
                     )
-                    Spacer(Modifier.height(6.dp))
+                    Spacer(Modifier.height(10.dp))
                     OutlinedTextField(
                         value = hfToken,
                         onValueChange = { hfToken = it },
-                        label = { Text("HF Access Token (for gated models)") },
+                        label = { Text("HF Access Token (optional)", maxLines = 1) },
                         singleLine = true,
+                        shape = RoundedCornerShape(16.dp),
+                        colors = bentoFieldColors(),
                         modifier = Modifier.fillMaxWidth(),
                     )
-                    Spacer(Modifier.height(8.dp))
+                    Spacer(Modifier.height(12.dp))
                     Button(
                         onClick = {
                             vm.updateSettings(
@@ -267,32 +323,59 @@ fun SettingsScreen(
                             )
                             vm.showToast("Saved network & Hugging Face settings")
                         },
+                        shape = RoundedCornerShape(999.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = p.inkPill, contentColor = p.onInkPill),
                         modifier = Modifier.fillMaxWidth(),
                     ) {
-                        Text("Save Network & HF")
+                        Text("Save Network & HF", fontWeight = FontWeight.SemiBold)
                     }
                 }
             }
-        }
 
-        // Embedded Video Engines & Diagnostics
-        item {
-            Surface(color = p.raised, shape = RoundedCornerShape(14.dp)) {
-                Column(modifier = Modifier.padding(14.dp)) {
-                    Text("Video Engines & Diagnostics", color = p.textPrimary, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
-                    Spacer(Modifier.height(6.dp))
-                    val ts = ui.toolStatus
-                    val ytdlpVer = ts?.optJSONObject("ytDlp")?.optString("version").orEmpty().ifBlank { "Embedded" }
-                    val ffVer = ts?.optJSONObject("ffmpeg")?.optString("version").orEmpty().ifBlank { "Embedded" }
-                    Text("yt-dlp: $ytdlpVer", color = p.textSecondary, fontSize = 12.sp)
-                    Text("ffmpeg / ffprobe: $ffVer", color = p.textSecondary, fontSize = 12.sp)
-                    Text("Prism v${ui.version} • Android ARM64", color = p.textTertiary, fontSize = 12.sp)
-                    Spacer(Modifier.height(10.dp))
-                    OutlinedButton(
+            // Video Engines & Diagnostics (Bento Sky Card)
+            item {
+                val ts = ui.toolStatus
+                val ytdlpVer = ts?.optJSONObject("ytDlp")?.optString("version").orEmpty().ifBlank { "Embedded" }
+                val ffVer = ts?.optJSONObject("ffmpeg")?.optString("version").orEmpty().ifBlank { "Embedded" }
+                PrismCard(containerColor = p.bentoSky) {
+                    PrismSectionTitle(
+                        title = "Diagnostics",
+                        subtitle = "Embedded media engines",
+                        icon = Icons.Outlined.Memory,
+                    )
+                    Spacer(Modifier.height(12.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        PrismCard(
+                            containerColor = if (p.isDark) p.overlay else androidx.compose.ui.graphics.Color.White.copy(alpha = 0.72f),
+                            cornerRadius = 18.dp,
+                            contentPadding = PaddingValues(12.dp),
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Text("yt-dlp", color = p.textSecondary, fontSize = 11.sp)
+                            Spacer(Modifier.height(2.dp))
+                            Text(ytdlpVer, color = p.textPrimary, fontWeight = FontWeight.Bold, fontSize = 15.sp, maxLines = 1)
+                        }
+                        PrismCard(
+                            containerColor = if (p.isDark) p.overlay else androidx.compose.ui.graphics.Color.White.copy(alpha = 0.72f),
+                            cornerRadius = 18.dp,
+                            contentPadding = PaddingValues(12.dp),
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Text("FFmpeg", color = p.textSecondary, fontSize = 11.sp)
+                            Spacer(Modifier.height(2.dp))
+                            Text(ffVer, color = p.textPrimary, fontWeight = FontWeight.Bold, fontSize = 15.sp, maxLines = 1)
+                        }
+                    }
+                    Spacer(Modifier.height(12.dp))
+                    Button(
                         onClick = { vm.exportDiagnostics() },
+                        shape = RoundedCornerShape(999.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = p.inkPill, contentColor = p.onInkPill),
                         modifier = Modifier.fillMaxWidth(),
                     ) {
-                        Text("Export Diagnostics ZIP")
+                        Icon(Icons.Outlined.BugReport, null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Export Diagnostics ZIP", fontWeight = FontWeight.SemiBold)
                     }
                 }
             }

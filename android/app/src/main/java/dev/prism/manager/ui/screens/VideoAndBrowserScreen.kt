@@ -10,6 +10,7 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -31,6 +32,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -39,6 +41,12 @@ import androidx.compose.ui.viewinterop.AndroidView
 import dev.prism.manager.ui.Format
 import dev.prism.manager.ui.PrismUiState
 import dev.prism.manager.ui.PrismViewModel
+import dev.prism.manager.ui.components.BentoIconCircle
+import dev.prism.manager.ui.components.BentoPillChip
+import dev.prism.manager.ui.components.PrismCard
+import dev.prism.manager.ui.components.PrismScreenHeader
+import dev.prism.manager.ui.components.PrismSectionTitle
+import dev.prism.manager.ui.components.bentoFieldColors
 import dev.prism.manager.ui.jsonArrayToList
 import dev.prism.manager.ui.optNullableStr
 import dev.prism.manager.ui.optStr
@@ -64,38 +72,54 @@ fun VideoAndBrowserScreen(
     val p = LocalPrismPalette.current
     var mode by remember { mutableIntStateOf(0) } // 0 = Video Prober, 1 = Browser Sniffer
 
+    LaunchedEffect(ui.browserNavigateUrl) {
+        if (!ui.browserNavigateUrl.isNullOrBlank()) {
+            mode = 1
+        }
+    }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
             .background(p.canvas)
     ) {
-        Surface(color = p.base, tonalElevation = 1.dp) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 14.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                FilterChip(
-                    selected = mode == 0,
-                    onClick = { mode = 0 },
-                    leadingIcon = { Icon(Icons.Outlined.OndemandVideo, null, modifier = Modifier.size(16.dp)) },
-                    label = { Text("Video & Audio", maxLines = 1, softWrap = false) },
-                )
-                FilterChip(
-                    selected = mode == 1,
-                    onClick = { mode = 1 },
-                    leadingIcon = { Icon(Icons.Outlined.Language, null, modifier = Modifier.size(16.dp)) },
-                    label = { Text("Browser Sniffer", maxLines = 1, softWrap = false) },
-                )
-            }
+        PrismScreenHeader(
+            title = "Video Hub",
+            subtitle = "YouTube, playlists, subtitles & sniffer",
+            icon = Icons.Outlined.OndemandVideo,
+        )
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            BentoPillChip(
+                label = "Video & Audio",
+                selected = mode == 0,
+                leadingIcon = Icons.Outlined.OndemandVideo,
+                onClick = { mode = 0 },
+            )
+            BentoPillChip(
+                label = "Browser Sniffer",
+                selected = mode == 1,
+                leadingIcon = Icons.Outlined.Language,
+                onClick = { mode = 1 },
+            )
+            BentoPillChip(
+                label = "Cloud / Mirrors",
+                selected = false,
+                leadingIcon = Icons.Outlined.CloudDownload,
+                onClick = { vm.openMirrorResolver() },
+            )
         }
 
         if (mode == 0) {
             VideoProberTab(ui = ui, vm = vm)
         } else {
-            BrowserSnifferTab(vm = vm)
+            BrowserSnifferTab(vm = vm, navigateUrl = ui.browserNavigateUrl)
         }
     }
 }
@@ -123,48 +147,58 @@ private fun VideoProberTab(ui: PrismUiState, vm: PrismViewModel) {
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         item(key = "url_card") {
-            Surface(color = p.raised, shape = RoundedCornerShape(14.dp)) {
-                Column(modifier = Modifier.padding(14.dp)) {
-                    Text(
-                        "YouTube & 1,800+ Sites",
-                        color = p.textPrimary,
-                        fontWeight = FontWeight.SemiBold,
-                        fontSize = 15.sp,
-                    )
-                    Spacer(Modifier.height(4.dp))
-                    Text(
-                        "Paste any video or playlist link to choose MP4 quality, MP3 audio, thumbnail, subtitles, chapters, or SponsorBlock.",
-                        color = p.textSecondary,
-                        fontSize = 12.sp,
-                    )
-                    Spacer(Modifier.height(10.dp))
-                    OutlinedTextField(
-                        value = v.urlInput,
-                        onValueChange = vm::setVideoUrlInput,
-                        label = { Text("Video or Playlist URL") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    Spacer(Modifier.height(10.dp))
-                    Button(
-                        onClick = { vm.fetchVideoUrl() },
-                        enabled = !v.probing && v.urlInput.isNotBlank(),
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        if (v.probing) {
-                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
-                            Spacer(Modifier.width(8.dp))
-                            Text("Analyzing formats…")
+            val clipboard = LocalClipboardManager.current
+            PrismCard(containerColor = p.bentoLavender) {
+                PrismSectionTitle(
+                    title = "YouTube & 1,800+ Sites",
+                    subtitle = "MP4 qualities, MP3 audio, thumbnail, subtitles & chapters.",
+                    icon = Icons.Outlined.SmartDisplay,
+                )
+                Spacer(Modifier.height(12.dp))
+                OutlinedTextField(
+                    value = v.urlInput,
+                    onValueChange = vm::setVideoUrlInput,
+                    label = { Text("Video or Playlist URL") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(16.dp),
+                    colors = bentoFieldColors(),
+                    trailingIcon = {
+                        if (v.urlInput.isNotEmpty()) {
+                            IconButton(onClick = { vm.setVideoUrlInput("") }) {
+                                Icon(Icons.Outlined.Close, "Clear", modifier = Modifier.size(16.dp))
+                            }
                         } else {
-                            Icon(Icons.Outlined.Search, null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("Fetch Qualities")
+                            IconButton(onClick = {
+                                val pasted = clipboard.getText()?.text?.trim().orEmpty()
+                                if (pasted.isNotEmpty()) vm.setVideoUrlInput(pasted)
+                            }) {
+                                Icon(Icons.Outlined.ContentPaste, "Paste", modifier = Modifier.size(16.dp))
+                            }
                         }
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Spacer(Modifier.height(10.dp))
+                Button(
+                    onClick = { vm.fetchVideoUrl() },
+                    enabled = !v.probing && v.urlInput.isNotBlank(),
+                    shape = RoundedCornerShape(999.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = p.inkPill, contentColor = p.onInkPill),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    if (v.probing) {
+                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = p.onInkPill)
+                        Spacer(Modifier.width(8.dp))
+                        Text("Analyzing formats…")
+                    } else {
+                        Icon(Icons.Outlined.Search, null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Fetch Qualities", fontWeight = FontWeight.SemiBold)
                     }
-                    if (v.probeError != null) {
-                        Spacer(Modifier.height(8.dp))
-                        Text(v.probeError, color = p.danger, fontSize = 12.sp)
-                    }
+                }
+                if (v.probeError != null) {
+                    Spacer(Modifier.height(8.dp))
+                    Text(v.probeError, color = p.danger, fontSize = 12.sp)
                 }
             }
         }
@@ -174,45 +208,51 @@ private fun VideoProberTab(ui: PrismUiState, vm: PrismViewModel) {
                 val site = probe.optStr("extractor", "")
                 val playlistTitle = probe.optStr("title", "Playlist")
                 item(key = "playlist_header") {
-                    Surface(color = p.raised, shape = RoundedCornerShape(14.dp)) {
-                        Column(modifier = Modifier.padding(14.dp)) {
-                            Text(
-                                playlistTitle,
-                                color = p.textPrimary,
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 15.sp,
-                            )
-                            Text(
-                                listOf(site, "Playlist (${entries.size} videos)")
-                                    .filter { it.isNotBlank() }
-                                    .joinToString(" • "),
-                                color = p.accent,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.SemiBold,
-                            )
-                            Spacer(Modifier.height(4.dp))
-                            Text(
-                                "Tap any video below to load its thumbnail, qualities & subtitles inline without leaving this playlist.",
-                                color = p.textSecondary,
-                                fontSize = 11.sp,
-                            )
-                            Spacer(Modifier.height(8.dp))
-                            OutlinedTextField(
-                                value = v.playlistFilter,
-                                onValueChange = vm::setPlaylistFilter,
-                                placeholder = { Text("Search ${entries.size} videos…", fontSize = 13.sp) },
-                                leadingIcon = { Icon(Icons.Outlined.Search, null, modifier = Modifier.size(18.dp)) },
-                                trailingIcon = {
-                                    if (v.playlistFilter.isNotEmpty()) {
-                                        IconButton(onClick = { vm.setPlaylistFilter("") }) {
-                                            Icon(Icons.Outlined.Close, null, modifier = Modifier.size(16.dp))
-                                        }
+                    PrismCard {
+                        Text(
+                            playlistTitle,
+                            color = p.textPrimary,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 15.sp,
+                        )
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            listOf(site, "Playlist (${entries.size} videos)")
+                                .filter { it.isNotBlank() }
+                                .joinToString(" • "),
+                            color = p.accent,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            "Tap any video below to load its thumbnail, qualities & subtitles inline without leaving this playlist.",
+                            color = p.textSecondary,
+                            fontSize = 11.sp,
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        OutlinedTextField(
+                            value = v.playlistFilter,
+                            onValueChange = vm::setPlaylistFilter,
+                            placeholder = { Text("Search ${entries.size} videos…", fontSize = 13.sp) },
+                            leadingIcon = { Icon(Icons.Outlined.Search, null, modifier = Modifier.size(18.dp)) },
+                            trailingIcon = {
+                                if (v.playlistFilter.isNotEmpty()) {
+                                    IconButton(onClick = { vm.setPlaylistFilter("") }) {
+                                        Icon(Icons.Outlined.Close, null, modifier = Modifier.size(16.dp))
                                     }
-                                },
-                                singleLine = true,
-                                modifier = Modifier.fillMaxWidth(),
-                            )
-                        }
+                                }
+                            },
+                            singleLine = true,
+                            shape = RoundedCornerShape(12.dp),
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedContainerColor = p.sunken,
+                                unfocusedContainerColor = p.sunken,
+                                focusedBorderColor = p.accent.copy(alpha = 0.7f),
+                                unfocusedBorderColor = p.borderSubtle,
+                            ),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
                     }
                 }
 
@@ -229,7 +269,14 @@ private fun VideoProberTab(ui: PrismUiState, vm: PrismViewModel) {
                     val entryErr = v.entryErrors[entryUrl]
                     val entryProbe = v.entryProbes[entryUrl]
 
-                    Surface(color = p.raised, shape = RoundedCornerShape(14.dp)) {
+                    Surface(
+                        color = p.raised,
+                        shape = RoundedCornerShape(16.dp),
+                        border = BorderStroke(
+                            1.dp,
+                            if (expanded) p.accent.copy(alpha = 0.45f) else p.borderSubtle,
+                        ),
+                    ) {
                         Column(modifier = Modifier.padding(12.dp)) {
                             Row(
                                 modifier = Modifier
@@ -318,15 +365,13 @@ private fun VideoProberTab(ui: PrismUiState, vm: PrismViewModel) {
                 }
             } else {
                 item(key = "single_video_card") {
-                    Surface(color = p.raised, shape = RoundedCornerShape(14.dp)) {
-                        Column(modifier = Modifier.padding(14.dp)) {
-                            VideoOptionsPanel(
-                                probe = probe,
-                                pageUrl = v.urlInput.trim(),
-                                vm = vm,
-                                showHeader = true,
-                            )
-                        }
+                    PrismCard {
+                        VideoOptionsPanel(
+                            probe = probe,
+                            pageUrl = v.urlInput.trim(),
+                            vm = vm,
+                            showHeader = true,
+                        )
                     }
                 }
             }
@@ -386,7 +431,14 @@ private fun VideoOptionsPanel(
                 modifier = Modifier
                     .fillMaxWidth()
                     .aspectRatio(16f / 9f)
-                    .clip(RoundedCornerShape(10.dp)),
+                    .clip(RoundedCornerShape(14.dp))
+                    .clickable {
+                        vm.openStreamPreview(
+                            url = thumbUrl,
+                            title = "${fileStem}_thumbnail",
+                            mimeHint = "image/jpeg",
+                        )
+                    },
             )
             Spacer(Modifier.height(10.dp))
         }
@@ -448,83 +500,90 @@ private fun VideoOptionsPanel(
             Spacer(Modifier.height(8.dp))
         }
 
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            FilterChip(
-                selected = !audioOnly,
-                onClick = { audioOnly = false },
-                label = { Text("Video") },
-            )
-            FilterChip(
-                selected = audioOnly,
-                onClick = { audioOnly = true },
-                label = { Text("Audio Only") },
-            )
+        Row(
+            modifier = Modifier.horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            BentoPillChip(label = "Video", selected = !audioOnly, onClick = { audioOnly = false })
+            BentoPillChip(label = "Audio Only", selected = audioOnly, onClick = { audioOnly = true })
         }
         Spacer(Modifier.height(8.dp))
 
         if (audioOnly) {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
                 listOf("mp3", "m4a", "opus", "flac").forEach { fmt ->
-                    FilterChip(
-                        selected = audioFormat == fmt,
-                        onClick = { audioFormat = fmt },
-                        label = { Text(fmt.uppercase()) },
-                    )
+                    BentoPillChip(label = fmt.uppercase(), selected = audioFormat == fmt, onClick = { audioFormat = fmt })
                 }
             }
         } else {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
                 listOf("mp4", "mkv", "webm").forEach { c ->
-                    FilterChip(
-                        selected = container == c,
-                        onClick = { container = c },
-                        label = { Text(c.uppercase()) },
-                    )
+                    BentoPillChip(label = c.uppercase(), selected = container == c, onClick = { container = c })
                 }
             }
         }
 
-        Spacer(Modifier.height(8.dp))
+        Spacer(Modifier.height(10.dp))
         val filteredChoices = choices.filter {
             val ck = it.optString("kind")
             if (audioOnly) ck == "audio" else ck != "audio"
         }.ifEmpty { choices }
 
-        filteredChoices.forEachIndexed { idx, ch ->
-            val label = ch.optStr("label", "Option ${idx + 1}")
-            val subLabel = ch.optStr("subLabel", "")
-            val sizeEst = if (!ch.isNull("estSize")) Format.bytes(ch.optLong("estSize")) else ""
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable { selectedIdx = idx }
-                    .padding(vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                RadioButton(
-                    selected = selectedIdx == idx,
-                    onClick = { selectedIdx = idx },
-                )
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(label, color = p.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.Medium)
-                    if (subLabel.isNotBlank() || sizeEst.isNotBlank()) {
-                        Text(
-                            listOf(subLabel, sizeEst).filter { it.isNotBlank() }.joinToString(" • "),
-                            color = p.textSecondary,
-                            fontSize = 11.sp,
-                        )
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            filteredChoices.forEachIndexed { idx, ch ->
+                val label = ch.optStr("label", "Option ${idx + 1}")
+                val subLabel = ch.optStr("subLabel", "")
+                val sizeEst = if (!ch.isNull("estSize")) Format.bytes(ch.optLong("estSize")) else ""
+                val isSel = selectedIdx == idx
+                Surface(
+                    color = if (isSel) p.bentoSky else p.sunken,
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
+                        .clickable { selectedIdx = idx },
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 11.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(label, color = p.textPrimary, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                            if (subLabel.isNotBlank() || sizeEst.isNotBlank()) {
+                                Text(
+                                    listOf(subLabel, sizeEst).filter { it.isNotBlank() }.joinToString(" • "),
+                                    color = p.textSecondary,
+                                    fontSize = 11.sp,
+                                )
+                            }
+                        }
+                        if (isSel) {
+                            BentoIconCircle(
+                                icon = Icons.Outlined.Check,
+                                containerColor = p.inkPill,
+                                tint = p.onInkPill,
+                                size = 26.dp,
+                                iconSize = 15.dp,
+                            )
+                        }
                     }
                 }
             }
         }
 
         if (subtitles.isNotEmpty()) {
+            Spacer(Modifier.height(10.dp))
+            Text("Subtitles (${subtitles.size} tracks)", color = p.textSecondary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
             Spacer(Modifier.height(6.dp))
-            Text("Subtitles (${subtitles.size} tracks)", color = p.textSecondary, fontSize = 12.sp)
-            Spacer(Modifier.height(4.dp))
             Row(
                 modifier = Modifier.horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 subtitles.take(25).forEachIndexed { sIdx, tr ->
                     val lang = tr.optStr("lang", "?")
@@ -535,91 +594,115 @@ private fun VideoOptionsPanel(
                         if (name != null && !name.equals(lang, ignoreCase = true)) append(" ($lang)")
                         if (auto) append(" • auto")
                     }
-                    FilterChip(
+                    BentoPillChip(
+                        label = chipLabel,
                         selected = selectedSubIdx == sIdx,
                         onClick = { selectedSubIdx = sIdx },
-                        label = { Text(chipLabel, fontSize = 11.sp, maxLines = 1, softWrap = false) },
                     )
                 }
             }
         }
 
-        Spacer(Modifier.height(8.dp))
+        Spacer(Modifier.height(10.dp))
         Row(
             modifier = Modifier.horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             if (!audioOnly && subtitles.isNotEmpty()) {
-                FilterChip(selected = embedSubs, onClick = { embedSubs = !embedSubs }, label = { Text("Embed Subs") })
-                FilterChip(selected = writeSubs, onClick = { writeSubs = !writeSubs }, label = { Text("Save Sub File") })
+                BentoPillChip(label = "Embed Subs", selected = embedSubs, onClick = { embedSubs = !embedSubs })
+                BentoPillChip(label = "Save Sub File", selected = writeSubs, onClick = { writeSubs = !writeSubs })
             }
-            FilterChip(selected = embedThumb, onClick = { embedThumb = !embedThumb }, label = { Text("Embed Thumb") })
-            FilterChip(selected = writeThumb, onClick = { writeThumb = !writeThumb }, label = { Text("Save Thumb File") })
-            FilterChip(selected = embedChapters, onClick = { embedChapters = !embedChapters }, label = { Text("Chapters") })
-            FilterChip(selected = sponsorBlock, onClick = { sponsorBlock = !sponsorBlock }, label = { Text("SponsorBlock") })
+            BentoPillChip(label = "Embed Thumb", selected = embedThumb, onClick = { embedThumb = !embedThumb })
+            BentoPillChip(label = "Save Thumb File", selected = writeThumb, onClick = { writeThumb = !writeThumb })
+            BentoPillChip(label = "Chapters", selected = embedChapters, onClick = { embedChapters = !embedChapters })
+            BentoPillChip(label = "SponsorBlock", selected = sponsorBlock, onClick = { sponsorBlock = !sponsorBlock })
         }
 
-        Spacer(Modifier.height(8.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Spacer(Modifier.height(10.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             OutlinedTextField(
                 value = sectionStart,
                 onValueChange = { sectionStart = it },
-                label = { Text("Start (s or mm:ss)") },
+                label = { Text("Start (mm:ss)", maxLines = 1) },
                 singleLine = true,
+                shape = RoundedCornerShape(16.dp),
+                colors = bentoFieldColors(),
                 modifier = Modifier.weight(1f),
             )
             OutlinedTextField(
                 value = sectionEnd,
                 onValueChange = { sectionEnd = it },
-                label = { Text("End (optional)") },
+                label = { Text("End (optional)", maxLines = 1) },
                 singleLine = true,
+                shape = RoundedCornerShape(16.dp),
+                colors = bentoFieldColors(),
                 modifier = Modifier.weight(1f),
             )
         }
 
-        Spacer(Modifier.height(12.dp))
+        Spacer(Modifier.height(14.dp))
         val chosen = filteredChoices.getOrNull(selectedIdx)
-        Button(
-            onClick = {
-                if (chosen == null) return@Button
-                val opts = JSONObject()
-                    .put("container", container)
-                    .put("embedSubtitles", embedSubs && !audioOnly && subtitles.isNotEmpty())
-                    .put("writeSubtitles", writeSubs && !audioOnly && subtitles.isNotEmpty())
-                    .put("embedThumbnail", embedThumb)
-                    .put("writeThumbnail", writeThumb)
-                    .put("embedChapters", embedChapters)
-                if (selectedSubTrack != null) {
-                    opts.put("subLangs", org.json.JSONArray(listOf(selectedSubTrack.optStr("lang", "en"))))
-                    opts.put("autoSubtitles", selectedSubTrack.optBoolean("auto", false))
-                }
-                if (audioOnly) {
-                    opts.put("audioFormat", audioFormat)
-                }
-                if (sponsorBlock) {
-                    opts.put("sponsorblock", JSONObject().put("mode", "remove"))
-                }
-                val startSec = parseTimeSec(sectionStart)
-                val endSec = parseTimeSec(sectionEnd)
-                if (startSec != null && endSec != null && endSec > startSec) {
-                    opts.put("section", JSONObject().put("start", startSec).put("end", endSec))
-                }
-                val decision = JSONObject()
-                    .put("captureId", "")
-                    .put("pageUrl", pageUrl)
-                    .put("choice", chosen)
-                    .put("options", opts)
-                    .put("title", title)
-                    .put("thumbnail", thumbUrl)
-                    .put("duration", if (!probe.isNull("duration")) probe.optDouble("duration") else null)
-                vm.confirmVideo(decision)
-            },
-            enabled = chosen != null,
+        Row(
             modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Icon(Icons.Outlined.Download, null, modifier = Modifier.size(18.dp))
-            Spacer(Modifier.width(6.dp))
-            Text(if (audioOnly) "Download Audio" else "Download Video")
+            FilledTonalButton(
+                onClick = {
+                    if (chosen != null) {
+                        vm.openVideoChoicePreview(probe, chosen, title)
+                    }
+                },
+                enabled = chosen != null,
+                shape = RoundedCornerShape(999.dp),
+            ) {
+                Icon(Icons.Outlined.PlayArrow, null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(4.dp))
+                Text("Preview", fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
+            }
+            Button(
+                onClick = {
+                    if (chosen == null) return@Button
+                    val opts = JSONObject()
+                        .put("container", container)
+                        .put("embedSubtitles", embedSubs && !audioOnly && subtitles.isNotEmpty())
+                        .put("writeSubtitles", writeSubs && !audioOnly && subtitles.isNotEmpty())
+                        .put("embedThumbnail", embedThumb)
+                        .put("writeThumbnail", writeThumb)
+                        .put("embedChapters", embedChapters)
+                    if (selectedSubTrack != null) {
+                        opts.put("subLangs", org.json.JSONArray(listOf(selectedSubTrack.optStr("lang", "en"))))
+                        opts.put("autoSubtitles", selectedSubTrack.optBoolean("auto", false))
+                    }
+                    if (audioOnly) {
+                        opts.put("audioFormat", audioFormat)
+                    }
+                    if (sponsorBlock) {
+                        opts.put("sponsorblock", JSONObject().put("mode", "remove"))
+                    }
+                    val startSec = parseTimeSec(sectionStart)
+                    val endSec = parseTimeSec(sectionEnd)
+                    if (startSec != null && endSec != null && endSec > startSec) {
+                        opts.put("section", JSONObject().put("start", startSec).put("end", endSec))
+                    }
+                    val decision = JSONObject()
+                        .put("captureId", "")
+                        .put("pageUrl", pageUrl)
+                        .put("choice", chosen)
+                        .put("options", opts)
+                        .put("title", title)
+                        .put("thumbnail", thumbUrl)
+                        .put("duration", if (!probe.isNull("duration")) probe.optDouble("duration") else null)
+                    vm.confirmVideo(decision)
+                },
+                enabled = chosen != null,
+                shape = RoundedCornerShape(999.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = p.inkPill, contentColor = p.onInkPill),
+                modifier = Modifier.weight(1f),
+            ) {
+                Icon(Icons.Outlined.Download, null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Text(if (audioOnly) "Download Audio" else "Download Video", fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
+            }
         }
     }
 }
@@ -653,14 +736,24 @@ private fun guessThumbExt(url: String): String {
 
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
-private fun BrowserSnifferTab(vm: PrismViewModel) {
+private fun BrowserSnifferTab(vm: PrismViewModel, navigateUrl: String? = null) {
     val p = LocalPrismPalette.current
-    var address by remember { mutableStateOf("https://") }
-    var currentUrl by remember { mutableStateOf("https://duckduckgo.com") }
+    var address by remember { mutableStateOf(navigateUrl ?: "https://") }
+    var currentUrl by remember { mutableStateOf(navigateUrl ?: "https://duckduckgo.com") }
     var pageTitle by remember { mutableStateOf<String?>(null) }
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
     val sniffed = remember { mutableStateListOf<SniffedMedia>() }
     var showSniffedSheet by remember { mutableStateOf(false) }
+
+    LaunchedEffect(navigateUrl, webViewRef) {
+        val target = navigateUrl?.trim()
+        if (!target.isNullOrBlank()) {
+            address = target
+            currentUrl = target
+            webViewRef?.loadUrl(target)
+            vm.consumeBrowserNavigateUrl()
+        }
+    }
 
     Column(modifier = Modifier.fillMaxSize()) {
         Surface(color = p.raised) {
@@ -781,15 +874,27 @@ private fun BrowserSnifferTab(vm: PrismViewModel) {
                                 Text("${m.kind.uppercase()} • ${m.url}", maxLines = 1, overflow = TextOverflow.Ellipsis)
                             },
                             trailingContent = {
-                                IconButton(onClick = {
-                                    val stream = JSONObject()
-                                        .put("url", m.url)
-                                        .put("kind", m.kind)
-                                        .put("label", m.label)
-                                    vm.addStream(stream, webViewRef?.url, pageTitle)
-                                    showSniffedSheet = false
-                                }) {
-                                    Icon(Icons.Outlined.Download, "Download")
+                                Row {
+                                    IconButton(onClick = {
+                                        showSniffedSheet = false
+                                        vm.openStreamPreview(
+                                            url = m.url,
+                                            title = m.label,
+                                            referer = webViewRef?.url,
+                                        )
+                                    }) {
+                                        Icon(Icons.Outlined.PlayArrow, "Play")
+                                    }
+                                    IconButton(onClick = {
+                                        val stream = JSONObject()
+                                            .put("url", m.url)
+                                            .put("kind", m.kind)
+                                            .put("label", m.label)
+                                        vm.addStream(stream, webViewRef?.url, pageTitle)
+                                        showSniffedSheet = false
+                                    }) {
+                                        Icon(Icons.Outlined.Download, "Download")
+                                    }
                                 }
                             },
                         )
