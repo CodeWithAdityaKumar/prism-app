@@ -280,8 +280,9 @@ fun BentoPillChip(
 ) {
     val p = LocalPrismPalette.current
     Surface(
-        color = if (selected) p.inkPill else p.raised,
+        color = if (selected) p.inkPill else p.sunken,
         shape = RoundedCornerShape(999.dp),
+        border = if (selected) null else BorderStroke(1.dp, p.borderSubtle),
         modifier = modifier
             .clip(RoundedCornerShape(999.dp))
             .clickable(onClick = onClick),

@@ -1,13 +1,18 @@
 package dev.prism.manager
 
+import androidx.media3.common.MimeTypes
 import dev.prism.manager.ui.Format
 import dev.prism.manager.ui.PrismUiState
+import dev.prism.manager.ui.buildPreviewSubtitleTracks
+import dev.prism.manager.ui.extractPreviewAudioOptions
 import dev.prism.manager.ui.isActiveStatus
 import dev.prism.manager.ui.isLikelyVideoPage
 import dev.prism.manager.ui.jsonArrayToList
 import dev.prism.manager.ui.jsonArrayToStringList
 import dev.prism.manager.ui.optNullableStr
 import dev.prism.manager.ui.optStr
+import dev.prism.manager.ui.pickSubtitleDownload
+import dev.prism.manager.ui.sortSubtitleTracks
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -61,7 +66,7 @@ class ViewModelHelpersTest {
         assertFalse(state.ready)
         assertEquals(0, state.activeTab)
         assertEquals("all", state.filterMode)
-        assertEquals("1.4.2", state.version)
+        assertEquals("1.4.4", state.version)
 
         assertEquals("", Format.eta(null))
         assertEquals("", Format.eta(-5))
@@ -83,5 +88,71 @@ class ViewModelHelpersTest {
         assertFalse(isLikelyVideoPage("https://example.com/archive.zip"))
         assertFalse(isLikelyVideoPage("https://cdn.example.com/video.mp4"))
         assertFalse(isLikelyVideoPage("https://example.com/app.apk"))
+        assertFalse(isLikelyVideoPage("https://www.youtube.com/api/timedtext?v=abc&lang=en&fmt=srt"))
+    }
+
+    @Test
+    fun sortAndPickSubtitlesPrioritizesManualAndMainLanguages() {
+        val raw = listOf(
+            JSONObject().put("lang", "aa").put("name", "Afar").put("auto", true),
+            JSONObject().put("lang", "hi").put("name", "Hindi").put("auto", true).put(
+                "formats",
+                JSONArray()
+                    .put(JSONObject().put("ext", "json3").put("url", "https://www.youtube.com/api/timedtext?fmt=json3"))
+                    .put(JSONObject().put("ext", "vtt").put("url", "https://www.youtube.com/api/timedtext?fmt=vtt"))
+                    .put(JSONObject().put("ext", "srt").put("url", "https://www.youtube.com/api/timedtext?fmt=srt")),
+            ),
+            JSONObject().put("lang", "en").put("name", "English").put("auto", false).put(
+                "formats",
+                JSONArray()
+                    .put(JSONObject().put("ext", "vtt").put("url", "https://www.youtube.com/api/timedtext?lang=en&fmt=vtt")),
+            ),
+            JSONObject().put("lang", "en-orig").put("name", "English (Original)").put("auto", true),
+        )
+        val sorted = sortSubtitleTracks(raw)
+        assertEquals(listOf("en", "en-orig", "hi", "aa"), sorted.map { it.getString("lang") })
+
+        val pickedHindi = pickSubtitleDownload(sorted[2])
+        assertEquals("srt", pickedHindi?.second)
+
+        val previewTracks = buildPreviewSubtitleTracks(JSONArray(raw))
+        assertEquals(2, previewTracks.size)
+        assertEquals("en", previewTracks[0].lang)
+        assertEquals(MimeTypes.TEXT_VTT, previewTracks[0].mimeType)
+        assertEquals("hi", previewTracks[1].lang)
+        assertEquals(MimeTypes.TEXT_VTT, previewTracks[1].mimeType)
+    }
+
+    @Test
+    fun extractPreviewAudioOptionsGroupsByLanguageWithDefaultFirst() {
+        val enDefault = JSONObject()
+            .put("formatId", "140")
+            .put("kind", "audio")
+            .put("acodec", "mp4a.40.2")
+            .put("language", "en")
+            .put("languagePreference", 10)
+            .put("abr", 128.0)
+            .put("url", "https://cdn.example.com/audio-en.m4a")
+        val hiDub = JSONObject()
+            .put("formatId", "140-hi")
+            .put("kind", "audio")
+            .put("acodec", "mp4a.40.2")
+            .put("language", "hi")
+            .put("formatNote", "Hindi dubbed")
+            .put("abr", 128.0)
+            .put("url", "https://cdn.example.com/audio-hi.m4a")
+        val hiDrc = JSONObject()
+            .put("formatId", "140-hi-drc")
+            .put("kind", "audio")
+            .put("acodec", "mp4a.40.2")
+            .put("language", "hi")
+            .put("abr", 130.0)
+            .put("url", "https://cdn.example.com/audio-hi-drc.m4a")
+
+        val options = extractPreviewAudioOptions(listOf(hiDrc, hiDub, enDefault), enDefault)
+        assertEquals(2, options.size)
+        assertEquals("en", options[0].lang)
+        assertEquals("hi", options[1].lang)
+        assertTrue(options[1].url.endsWith("audio-hi.m4a"))
     }
 }

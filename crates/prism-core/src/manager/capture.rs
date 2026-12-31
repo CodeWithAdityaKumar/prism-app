@@ -2475,7 +2475,8 @@ pub(crate) fn is_video_page(url: &str) -> bool {
     let direct = matches!(
         ItemKind::from_url(url),
         ItemKind::Hls | ItemKind::Dash | ItemKind::Torrent
-    ) || crate::categories::extension_of(u.path())
+    ) || u.path().contains("/api/timedtext")
+        || crate::categories::extension_of(u.path())
         .is_some_and(|e| e.len() <= 4 && e != "html" && e != "php");
     !direct
         && VIDEO_SITES

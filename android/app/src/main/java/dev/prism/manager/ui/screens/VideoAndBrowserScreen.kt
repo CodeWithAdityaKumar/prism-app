@@ -38,6 +38,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.window.Dialog
 import dev.prism.manager.ui.Format
 import dev.prism.manager.ui.PrismUiState
 import dev.prism.manager.ui.PrismViewModel
@@ -50,6 +51,8 @@ import dev.prism.manager.ui.components.bentoFieldColors
 import dev.prism.manager.ui.jsonArrayToList
 import dev.prism.manager.ui.optNullableStr
 import dev.prism.manager.ui.optStr
+import dev.prism.manager.ui.pickSubtitleDownload
+import dev.prism.manager.ui.sortSubtitleTracks
 import dev.prism.manager.ui.theme.LocalPrismPalette
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -389,7 +392,7 @@ private fun VideoOptionsPanel(
     val p = LocalPrismPalette.current
     val probeKey = probe.optStr("id").ifBlank { pageUrl }
     val choices = remember(probeKey) { jsonArrayToList(probe.optJSONArray("choices")) }
-    val subtitles = remember(probeKey) { jsonArrayToList(probe.optJSONArray("subtitles")) }
+    val subtitles = remember(probeKey) { sortSubtitleTracks(jsonArrayToList(probe.optJSONArray("subtitles"))) }
     val thumbUrl = probe.optNullableStr("thumbnail")
     val dur = if (!probe.isNull("duration")) Format.duration(probe.optDouble("duration")) else ""
     val site = probe.optStr("extractor", "")
@@ -410,10 +413,14 @@ private fun VideoOptionsPanel(
     var sponsorBlock by remember(probeKey) { mutableStateOf(false) }
     var sectionStart by remember(probeKey) { mutableStateOf("") }
     var sectionEnd by remember(probeKey) { mutableStateOf("") }
+    var downloadingSub by remember(probeKey) { mutableStateOf(false) }
+    var showAllSubsDialog by remember(probeKey) { mutableStateOf(false) }
+    var subSearchQuery by remember(probeKey) { mutableStateOf("") }
     var selectedSubIdx by remember(probeKey) {
         val defaultIdx = subtitles.indexOfFirst { !it.optBoolean("auto", false) && it.optStr("lang").startsWith("en") }
             .takeIf { it >= 0 }
             ?: subtitles.indexOfFirst { !it.optBoolean("auto", false) }.takeIf { it >= 0 }
+            ?: subtitles.indexOfFirst { it.optStr("lang").equals("en", ignoreCase = true) }.takeIf { it >= 0 }
             ?: 0
         mutableIntStateOf(defaultIdx)
     }
@@ -480,20 +487,30 @@ private fun VideoOptionsPanel(
                         Text("Download Thumbnail", fontSize = 12.sp, maxLines = 1, softWrap = false)
                     }
                 }
-                if (selectedSubFile != null && selectedSubTrack != null) {
+                if (selectedSubTrack != null && (selectedSubFile != null || pageUrl.isNotBlank())) {
                     val subLang = selectedSubTrack.optStr("lang", "sub")
                     OutlinedButton(
+                        enabled = !downloadingSub,
                         onClick = {
-                            vm.addUrl(
-                                url = selectedSubFile.first,
-                                fileName = "$fileStem.$subLang.${selectedSubFile.second}",
-                            )
+                            downloadingSub = true
+                            vm.downloadSubtitleTrack(
+                                track = selectedSubTrack,
+                                fileStem = fileStem,
+                                pageUrl = pageUrl,
+                            ) {
+                                downloadingSub = false
+                            }
                         },
                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
                     ) {
                         Icon(Icons.Outlined.Subtitles, null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(5.dp))
-                        Text("Download Sub ($subLang)", fontSize = 12.sp, maxLines = 1, softWrap = false)
+                        Text(
+                            if (downloadingSub) "Saving Sub…" else "Download Sub ($subLang)",
+                            fontSize = 12.sp,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
                     }
                 }
             }
@@ -579,13 +596,38 @@ private fun VideoOptionsPanel(
 
         if (subtitles.isNotEmpty()) {
             Spacer(Modifier.height(10.dp))
-            Text("Subtitles (${subtitles.size} tracks)", color = p.textSecondary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("Subtitles (${subtitles.size} tracks)", color = p.textSecondary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                if (subtitles.size > 15) {
+                    Text(
+                        "Search all",
+                        color = p.accent,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable { showAllSubsDialog = true }
+                            .padding(horizontal = 6.dp, vertical = 2.dp),
+                    )
+                }
+            }
             Spacer(Modifier.height(6.dp))
+            val indexedVisibleSubs = remember(subtitles, selectedSubIdx) {
+                val base = subtitles.mapIndexed { idx, tr -> idx to tr }.take(30).toMutableList()
+                if (selectedSubIdx in subtitles.indices && base.none { it.first == selectedSubIdx }) {
+                    base.add(0, selectedSubIdx to subtitles[selectedSubIdx])
+                }
+                base
+            }
             Row(
                 modifier = Modifier.horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                subtitles.take(25).forEachIndexed { sIdx, tr ->
+                indexedVisibleSubs.forEach { (sIdx, tr) ->
                     val lang = tr.optStr("lang", "?")
                     val name = tr.optNullableStr("name")
                     val auto = tr.optBoolean("auto", false)
@@ -598,6 +640,13 @@ private fun VideoOptionsPanel(
                         label = chipLabel,
                         selected = selectedSubIdx == sIdx,
                         onClick = { selectedSubIdx = sIdx },
+                    )
+                }
+                if (subtitles.size > 30) {
+                    BentoPillChip(
+                        label = "More (${subtitles.size - 30}+)…",
+                        selected = false,
+                        onClick = { showAllSubsDialog = true },
                     )
                 }
             }
@@ -649,15 +698,21 @@ private fun VideoOptionsPanel(
             FilledTonalButton(
                 onClick = {
                     if (chosen != null) {
-                        vm.openVideoChoicePreview(probe, chosen, title)
+                        vm.openVideoChoicePreview(
+                            probe = probe,
+                            choice = chosen,
+                            fallbackTitle = title,
+                            preferredSubLang = selectedSubTrack?.optNullableStr("lang"),
+                        )
                     }
                 },
                 enabled = chosen != null,
                 shape = RoundedCornerShape(999.dp),
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
             ) {
                 Icon(Icons.Outlined.PlayArrow, null, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(4.dp))
-                Text("Preview", fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
+                Text("Preview", fontWeight = FontWeight.SemiBold, fontSize = 13.sp, maxLines = 1, softWrap = false)
             }
             Button(
                 onClick = {
@@ -697,32 +752,117 @@ private fun VideoOptionsPanel(
                 enabled = chosen != null,
                 shape = RoundedCornerShape(999.dp),
                 colors = ButtonDefaults.buttonColors(containerColor = p.inkPill, contentColor = p.onInkPill),
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
                 modifier = Modifier.weight(1f),
             ) {
                 Icon(Icons.Outlined.Download, null, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(6.dp))
-                Text(if (audioOnly) "Download Audio" else "Download Video", fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
+                Spacer(Modifier.width(5.dp))
+                Text(
+                    if (audioOnly) "Download Audio" else "Download Video",
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 13.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
         }
     }
-}
 
-private fun pickSubtitleDownload(track: JSONObject): Pair<String, String>? {
-    val fmts = jsonArrayToList(track.optJSONArray("formats"))
-    if (fmts.isEmpty()) return null
-    val preferred = listOf("srt", "vtt", "ass")
-    for (ext in preferred) {
-        val match = fmts.firstOrNull { f ->
-            f.optStr("ext").equals(ext, ignoreCase = true) &&
-                (f.optStr("url").startsWith("http://") || f.optStr("url").startsWith("https://")) &&
-                !f.optStr("url").contains(".m3u8")
+    if (showAllSubsDialog) {
+        Dialog(onDismissRequest = { showAllSubsDialog = false }) {
+            Surface(
+                color = p.canvas,
+                shape = RoundedCornerShape(24.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 520.dp),
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            "Subtitle Languages (${subtitles.size})",
+                            color = p.textPrimary,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 16.sp,
+                            modifier = Modifier.weight(1f),
+                        )
+                        BentoIconCircle(
+                            icon = Icons.Outlined.Close,
+                            size = 32.dp,
+                            iconSize = 16.dp,
+                            onClick = { showAllSubsDialog = false },
+                        )
+                    }
+                    OutlinedTextField(
+                        value = subSearchQuery,
+                        onValueChange = { subSearchQuery = it },
+                        placeholder = { Text("Search language (English, hi, es)…", fontSize = 12.sp) },
+                        singleLine = true,
+                        shape = RoundedCornerShape(14.dp),
+                        colors = bentoFieldColors(),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    val q = subSearchQuery.trim().lowercase()
+                    val filtered = subtitles.withIndex().filter { (_, tr) ->
+                        q.isEmpty() ||
+                            tr.optStr("lang").lowercase().contains(q) ||
+                            tr.optStr("name").lowercase().contains(q)
+                    }
+                    LazyColumn(
+                        modifier = Modifier.heightIn(max = 360.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        items(filtered) { indexed ->
+                            val idx = indexed.index
+                            val tr = indexed.value
+                            val lang = tr.optStr("lang", "?")
+                            val name = tr.optNullableStr("name")
+                            val auto = tr.optBoolean("auto", false)
+                            val label = buildString {
+                                append(name ?: lang)
+                                if (name != null && !name.equals(lang, ignoreCase = true)) append(" ($lang)")
+                                if (auto) append(" • auto")
+                            }
+                            val isSel = selectedSubIdx == idx
+                            Surface(
+                                color = if (isSel) p.bentoSky else p.sunken,
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .clickable {
+                                        selectedSubIdx = idx
+                                        showAllSubsDialog = false
+                                    },
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(label, color = p.textPrimary, fontSize = 13.sp, modifier = Modifier.weight(1f))
+                                    if (isSel) {
+                                        BentoIconCircle(
+                                            icon = Icons.Outlined.Check,
+                                            containerColor = p.inkPill,
+                                            tint = p.onInkPill,
+                                            size = 24.dp,
+                                            iconSize = 14.dp,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
-        if (match != null) return match.optStr("url") to ext
     }
-    val fallback = fmts.firstOrNull { f ->
-        f.optStr("url").startsWith("http://") || f.optStr("url").startsWith("https://")
-    } ?: return null
-    return fallback.optStr("url") to fallback.optStr("ext", "vtt")
 }
 
 private fun guessThumbExt(url: String): String {

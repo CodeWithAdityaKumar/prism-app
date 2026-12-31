@@ -14,10 +14,12 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.util.Collections
 import java.util.concurrent.Callable
+import java.util.concurrent.CancellationException
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.Future
+import java.util.concurrent.RejectedExecutionException
 
 /**
  * Multi-connection chunked HTTP Range DataSource for ExoPlayer.
@@ -153,6 +155,8 @@ internal class ChunkedStreamSession(
         } catch (ie: InterruptedException) {
             Thread.currentThread().interrupt()
             throw InterruptedIOException("Chunk fetch interrupted")
+        } catch (ce: CancellationException) {
+            throw InterruptedIOException("Chunk fetch cancelled").initCause(ce)
         } catch (e: Exception) {
             val cause = e.cause
             if (cause is IOException) throw cause
@@ -173,28 +177,41 @@ internal class ChunkedStreamSession(
     }
 
     private fun getOrStartChunkFuture(chunkIndex: Long): Future<ByteArray> {
+        if (executor.isShutdown) {
+            throw InterruptedIOException("Chunk executor released")
+        }
         return inFlight.computeIfAbsent(chunkIndex) { idx ->
-            executor.submit(
-                Callable {
-                    try {
-                        chunkCache[idx]?.let { return@Callable it }
-                        val start = idx * ChunkedHttpDataSourceFactory.CHUNK_SIZE
-                        val end = if (totalLength > 0L) {
-                            minOf(totalLength - 1L, start + ChunkedHttpDataSourceFactory.CHUNK_SIZE - 1L)
-                        } else {
-                            start + ChunkedHttpDataSourceFactory.CHUNK_SIZE - 1L
+            try {
+                executor.submit(
+                    Callable {
+                        try {
+                            chunkCache[idx]?.let { return@Callable it }
+                            val start = idx * ChunkedHttpDataSourceFactory.CHUNK_SIZE
+                            val end = if (totalLength > 0L) {
+                                minOf(totalLength - 1L, start + ChunkedHttpDataSourceFactory.CHUNK_SIZE - 1L)
+                            } else {
+                                start + ChunkedHttpDataSourceFactory.CHUNK_SIZE - 1L
+                            }
+                            if (end < start) {
+                                return@Callable ByteArray(0)
+                            }
+                            val resp = fetchRangeBytes(start, end)
+                            if (resp.status == 416) {
+                                return@Callable ByteArray(0)
+                            }
+                            if (resp.status !in 200..299) {
+                                throw IOException("HTTP ${resp.status} for chunk $idx")
+                            }
+                            chunkCache[idx] = resp.bytes
+                            resp.bytes
+                        } finally {
+                            inFlight.remove(idx)
                         }
-                        val resp = fetchRangeBytes(start, end)
-                        if (resp.status !in 200..299) {
-                            throw IOException("HTTP ${resp.status} for chunk $idx")
-                        }
-                        chunkCache[idx] = resp.bytes
-                        resp.bytes
-                    } finally {
-                        inFlight.remove(idx)
                     }
-                }
-            )
+                )
+            } catch (re: RejectedExecutionException) {
+                throw InterruptedIOException("Chunk executor shut down").initCause(re)
+            }
         }
     }
 
@@ -279,9 +296,15 @@ private class ChunkedHttpDataSource(
         val url = dataSpec.uri.toString()
         val lowerPath = url.substringBefore('?').lowercase()
 
-        // Delegate non-HTTP or manifest playlists (HLS/DASH) to standard Media3 HTTP source
-        val isManifest = lowerPath.endsWith(".m3u8") || lowerPath.endsWith(".mpd")
-        if (!url.startsWith("http", ignoreCase = true) || isManifest) {
+        // Delegate non-HTTP, manifest playlists (HLS/DASH), and small subtitle text files directly
+        val isDirectTextOrManifest = lowerPath.endsWith(".m3u8") ||
+            lowerPath.endsWith(".mpd") ||
+            lowerPath.endsWith(".vtt") ||
+            lowerPath.endsWith(".srt") ||
+            lowerPath.endsWith(".ass") ||
+            lowerPath.endsWith(".ttml") ||
+            lowerPath.contains("/api/timedtext")
+        if (!url.startsWith("http", ignoreCase = true) || isDirectTextOrManifest) {
             transferInitializing(dataSpec)
             val delegate = fallbackFactory.createDataSource()
             activeDelegate = delegate

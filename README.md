@@ -49,7 +49,7 @@ crates/prism-android (libprism_android.so, cdylib)
 | Component | Details |
 | :--- | :--- |
 | Application ID | `dev.prism.manager` |
-| Version | `1.4.3` (`versionCode 143`) |
+| Version | `1.4.4` (`versionCode 144`) |
 | SDK Levels | `minSdk 26` · `compileSdk 37` · `targetSdk 37` |
 | ABI | `arm64-v8a` (`libprism_android.so` prebuilt in `jniLibs/`) |
 | Build Toolchain | AGP `9.5.1` · Kotlin `2.4.21` · Compose BOM `2026.09.00` |

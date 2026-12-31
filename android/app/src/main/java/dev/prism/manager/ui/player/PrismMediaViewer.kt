@@ -5,6 +5,7 @@ import android.graphics.BitmapFactory
 import android.graphics.pdf.PdfRenderer
 import android.media.MediaMetadataRetriever
 import android.net.Uri
+import android.os.Looper
 import android.os.ParcelFileDescriptor
 import android.view.SurfaceView
 import androidx.annotation.OptIn
@@ -16,6 +17,7 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.horizontalScroll
@@ -43,6 +45,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -51,17 +54,23 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
+import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
 import androidx.media3.common.VideoSize
+import androidx.media3.common.text.CueGroup
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
+import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.Renderer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.source.MergingMediaSource
+import androidx.media3.exoplayer.text.TextOutput
+import androidx.media3.exoplayer.text.TextRenderer
 import androidx.media3.extractor.DefaultExtractorsFactory
 import androidx.media3.extractor.Extractor
 import androidx.media3.extractor.ExtractorsFactory
@@ -93,6 +102,21 @@ enum class MediaKind {
     OTHER,
 }
 
+data class MediaAudioOption(
+    val label: String,
+    val lang: String,
+    val url: String,
+    val headers: Map<String, String> = emptyMap(),
+)
+
+data class MediaSubtitleTrack(
+    val label: String,
+    val lang: String,
+    val url: String,
+    val mimeType: String,
+    val isAuto: Boolean = false,
+)
+
 data class MediaViewerTarget(
     val title: String,
     val localPath: String? = null,
@@ -105,9 +129,20 @@ data class MediaViewerTarget(
     val kindOverride: MediaKind? = null,
     val downloadedBytes: Long = 0L,
     val totalBytes: Long? = null,
+    val audioOptions: List<MediaAudioOption> = emptyList(),
+    val subtitleTracks: List<MediaSubtitleTrack> = emptyList(),
+    val preferredSubtitleLang: String? = null,
 )
 
 object MediaViewerSupport {
+    fun subtitleMimeForExt(ext: String): String = when (ext.lowercase(Locale.ROOT).trimStart('.')) {
+        "vtt" -> MimeTypes.TEXT_VTT
+        "srt" -> MimeTypes.APPLICATION_SUBRIP
+        "ttml", "dfxp" -> MimeTypes.APPLICATION_TTML
+        "ass", "ssa" -> MimeTypes.TEXT_SSA
+        else -> MimeTypes.TEXT_VTT
+    }
+
     private val VIDEO_EXTS = setOf("mp4", "mkv", "webm", "mov", "m4v", "3gp", "ts", "avi", "flv", "m3u8", "mpd")
     private val AUDIO_EXTS = setOf("mp3", "m4a", "aac", "flac", "ogg", "opus", "wav", "weba")
     private val IMAGE_EXTS = setOf("jpg", "jpeg", "png", "webp", "gif", "bmp", "heic", "heif")
@@ -412,20 +447,38 @@ fun PrismMediaViewerDialog(
 private fun buildConfiguredExoPlayer(
     target: MediaViewerTarget,
     reloadKey: Int,
+    audioStreamOverride: MediaAudioOption? = null,
+    externalSubtitle: MediaSubtitleTrack? = null,
+    initialSeekMs: Long = 0L,
 ): Pair<ExoPlayer?, String?> {
     val ctx = LocalContext.current
-    val headers = remember(target.referer, target.extraHeaders) {
+    val headers = remember(target.referer, target.extraHeaders, audioStreamOverride?.headers) {
         buildMap {
             putAll(target.extraHeaders)
+            if (audioStreamOverride != null) putAll(audioStreamOverride.headers)
             if (!target.referer.isNullOrBlank()) put("Referer", target.referer)
         }
     }
 
-    var playerState by remember(target.localPath, target.streamUrl, target.audioStreamUrl, reloadKey) {
+    var playerState by remember(
+        target.localPath,
+        target.streamUrl,
+        target.audioStreamUrl,
+        audioStreamOverride?.url,
+        externalSubtitle?.url,
+        reloadKey,
+    ) {
         mutableStateOf<Pair<ExoPlayer?, String?>>(null to null)
     }
 
-    DisposableEffect(target.localPath, target.streamUrl, target.audioStreamUrl, reloadKey) {
+    DisposableEffect(
+        target.localPath,
+        target.streamUrl,
+        target.audioStreamUrl,
+        audioStreamOverride?.url,
+        externalSubtitle?.url,
+        reloadKey,
+    ) {
         val chunkFactory = ChunkedHttpDataSourceFactory(headers)
         val dsFactory = DefaultDataSource.Factory(ctx, chunkFactory)
         val defaultExtractors = DefaultExtractorsFactory()
@@ -459,6 +512,20 @@ private fun buildConfiguredExoPlayer(
                 wrapExtractors(defaultExtractors.createExtractors(uri, responseHeaders))
         }
         val mediaSourceFactory = DefaultMediaSourceFactory(dsFactory, extractorsFactory)
+        val renderersFactory = object : DefaultRenderersFactory(ctx) {
+            override fun buildTextRenderers(
+                context: android.content.Context,
+                output: TextOutput,
+                outputLooper: Looper,
+                extensionRendererMode: Int,
+                out: java.util.ArrayList<Renderer>,
+            ) {
+                super.buildTextRenderers(context, output, outputLooper, extensionRendererMode, out)
+                out.filterIsInstance<TextRenderer>().forEach { renderer ->
+                    renderer.experimentalSetLegacyDecodingEnabled(true)
+                }
+            }
+        }.setEnableDecoderFallback(true)
         val loadControl = DefaultLoadControl.Builder()
             .setBufferDurationsMs(
                 15_000, // minBufferMs
@@ -468,7 +535,7 @@ private fun buildConfiguredExoPlayer(
             )
             .build()
 
-        val exo = ExoPlayer.Builder(ctx)
+        val exo = ExoPlayer.Builder(ctx, renderersFactory)
             .setMediaSourceFactory(mediaSourceFactory)
             .setLoadControl(loadControl)
             .build()
@@ -487,12 +554,42 @@ private fun buildConfiguredExoPlayer(
                 else -> error("No playable file or stream URL.")
             }
 
-            if (target.localPath == null && !target.audioStreamUrl.isNullOrBlank()) {
-                val videoSrc = mediaSourceFactory.createMediaSource(MediaItem.fromUri(primaryUri))
-                val audioSrc = mediaSourceFactory.createMediaSource(MediaItem.fromUri(Uri.parse(target.audioStreamUrl)))
-                exo.setMediaSource(MergingMediaSource(videoSrc, audioSrc))
+            val subConfigs = if (externalSubtitle != null && externalSubtitle.url.isNotBlank()) {
+                listOf(
+                    MediaItem.SubtitleConfiguration.Builder(Uri.parse(externalSubtitle.url))
+                        .setMimeType(externalSubtitle.mimeType)
+                        .setLanguage(externalSubtitle.lang)
+                        .setLabel(externalSubtitle.label)
+                        .setSelectionFlags(C.SELECTION_FLAG_DEFAULT)
+                        .build()
+                )
             } else {
-                exo.setMediaItem(MediaItem.fromUri(primaryUri))
+                emptyList()
+            }
+
+            val primaryMediaItem = MediaItem.Builder()
+                .setUri(primaryUri)
+                .setSubtitleConfigurations(subConfigs)
+                .build()
+            val primarySource = mediaSourceFactory.createMediaSource(primaryMediaItem)
+
+            val effectiveAudioUrl = audioStreamOverride?.url ?: target.audioStreamUrl
+            if (target.localPath == null && !effectiveAudioUrl.isNullOrBlank()) {
+                val audioSrc = mediaSourceFactory.createMediaSource(MediaItem.fromUri(Uri.parse(effectiveAudioUrl)))
+                exo.setMediaSource(MergingMediaSource(primarySource, audioSrc))
+            } else {
+                exo.setMediaSource(primarySource)
+            }
+
+            if (externalSubtitle != null && externalSubtitle.url.isNotBlank()) {
+                exo.trackSelectionParameters = exo.trackSelectionParameters
+                    .buildUpon()
+                    .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+                    .setPreferredTextLanguage(externalSubtitle.lang)
+                    .build()
+            }
+            if (initialSeekMs > 0L) {
+                exo.seekTo(initialSeekMs)
             }
             exo.playWhenReady = true
             exo.prepare()
@@ -522,7 +619,25 @@ private fun VideoPlayerSection(
     onOpenExternal: () -> Unit,
 ) {
     val p = LocalPrismPalette.current
-    val (player, initErr) = buildConfiguredExoPlayer(target, reloadKey)
+    var selectedAudioOptionIdx by remember(target.streamUrl, reloadKey) {
+        mutableIntStateOf(if (target.audioOptions.isNotEmpty()) 0 else -1)
+    }
+    var activeExternalSubIdx by remember(target.streamUrl, target.localPath, reloadKey) {
+        mutableIntStateOf(-1)
+    }
+    var resumeSeekMs by remember(target.streamUrl, target.localPath, reloadKey) {
+        mutableLongStateOf(0L)
+    }
+
+    val activeAudioOption = target.audioOptions.getOrNull(selectedAudioOptionIdx)
+    val activeExternalSub = target.subtitleTracks.getOrNull(activeExternalSubIdx)
+    val (player, initErr) = buildConfiguredExoPlayer(
+        target = target,
+        reloadKey = reloadKey,
+        audioStreamOverride = activeAudioOption,
+        externalSubtitle = activeExternalSub,
+        initialSeekMs = resumeSeekMs,
+    )
 
     var isBuffering by remember(reloadKey) { mutableStateOf(true) }
     var isPlaying by remember(reloadKey) { mutableStateOf(false) }
@@ -532,18 +647,39 @@ private fun VideoPlayerSection(
     var draggingSlider by remember { mutableStateOf(false) }
     var pendingSeekTargetMs by remember(reloadKey) { mutableStateOf<Long?>(null) }
     var pendingSeekTimestamp by remember(reloadKey) { mutableLongStateOf(0L) }
-    var boundSurface by remember { mutableStateOf<SurfaceView?>(null) }
+    var surfaceViewRef by remember { mutableStateOf<SurfaceView?>(null) }
+    var boundPlayerSurface by remember { mutableStateOf<Pair<ExoPlayer?, SurfaceView?>?>(null) }
     var muted by remember { mutableStateOf(false) }
     var speed by remember { mutableFloatStateOf(1f) }
     var videoWidth by remember { mutableIntStateOf(16) }
     var videoHeight by remember { mutableIntStateOf(9) }
     var fitFill by remember { mutableStateOf(false) }
     var errorMsg by remember(reloadKey) { mutableStateOf(initErr) }
+    var unsupportedVideoNotice by remember(reloadKey, activeAudioOption?.url) { mutableStateOf<String?>(null) }
     var audioTracks by remember(reloadKey) { mutableStateOf<List<Pair<Tracks.Group, String>>>(emptyList()) }
     var selectedAudioLabel by remember(reloadKey) { mutableStateOf<String?>(null) }
+    var embeddedTextTracks by remember(reloadKey) { mutableStateOf<List<Pair<Tracks.Group, String>>>(emptyList()) }
+    var selectedEmbeddedSubLabel by remember(reloadKey) { mutableStateOf<String?>(null) }
+    var activeCueLines by remember(reloadKey, activeExternalSubIdx) { mutableStateOf<List<String>>(emptyList()) }
+    var trackPickerMode by remember { mutableStateOf<String?>(null) } // "audio" | "subs" | null
+    var subQuery by remember { mutableStateOf("") }
 
-    LaunchedEffect(initErr) {
-        if (initErr != null) errorMsg = initErr
+    LaunchedEffect(player, initErr) {
+        errorMsg = initErr
+        if (player != null && initErr == null && resumeSeekMs > 0L) {
+            pendingSeekTargetMs = resumeSeekMs
+            pendingSeekTimestamp = System.currentTimeMillis()
+        }
+    }
+
+    // Re-bind SurfaceView whenever either `player` (null -> ExoPlayer) or `SurfaceView` changes.
+    DisposableEffect(player, surfaceViewRef) {
+        val sv = surfaceViewRef
+        if (player != null && sv != null && boundPlayerSurface != (player to sv)) {
+            boundPlayerSurface = player to sv
+            player.setVideoSurfaceView(sv)
+        }
+        onDispose { }
     }
 
     DisposableEffect(player) {
@@ -572,26 +708,73 @@ private fun VideoPlayerSection(
                     }
                 }
 
+                override fun onCues(cueGroup: CueGroup) {
+                    activeCueLines = cueGroup.cues.mapNotNull { cue ->
+                        cue.text?.toString()?.trim()?.takeIf { it.isNotEmpty() }
+                    }
+                }
+
                 override fun onTracksChanged(tracks: Tracks) {
-                    val found = mutableListOf<Pair<Tracks.Group, String>>()
+                    val foundAudio = mutableListOf<Pair<Tracks.Group, String>>()
+                    val foundSubs = mutableListOf<Pair<Tracks.Group, String>>()
+                    var hasVideoGroup = false
+                    var hasSelectedVideo = false
+                    var firstUnsupportedVideoCodec: String? = null
+
                     tracks.groups.forEach { group ->
-                        if (group.type == C.TRACK_TYPE_AUDIO && group.length > 0) {
-                            val fmt = group.getTrackFormat(0)
-                            val lang = fmt.language?.takeIf { it.isNotBlank() && it != "und" }
-                            val title = lang?.uppercase(Locale.ROOT) ?: fmt.label ?: "Track ${found.size + 1}"
-                            found += group to title
-                            if (group.isSelected) selectedAudioLabel = title
+                        when (group.type) {
+                            C.TRACK_TYPE_VIDEO -> {
+                                hasVideoGroup = true
+                                if (group.isSelected) hasSelectedVideo = true
+                                if (group.length > 0 && firstUnsupportedVideoCodec == null && !group.isTrackSupported(0)) {
+                                    firstUnsupportedVideoCodec = group.getTrackFormat(0).sampleMimeType
+                                        ?: group.getTrackFormat(0).codecs
+                                }
+                            }
+                            C.TRACK_TYPE_AUDIO -> if (group.length > 0) {
+                                val fmt = group.getTrackFormat(0)
+                                val lang = fmt.language?.takeIf { it.isNotBlank() && it != "und" }
+                                val title = listOfNotNull(
+                                    lang?.uppercase(Locale.ROOT),
+                                    fmt.label?.takeIf { it.isNotBlank() && !it.equals(lang, ignoreCase = true) },
+                                ).joinToString(" • ").ifBlank { "Track ${foundAudio.size + 1}" }
+                                foundAudio += group to title
+                                if (group.isSelected) selectedAudioLabel = title
+                            }
+                            C.TRACK_TYPE_TEXT -> if (group.length > 0) {
+                                val fmt = group.getTrackFormat(0)
+                                val lang = fmt.language?.takeIf { it.isNotBlank() && it != "und" }
+                                val title = fmt.label?.takeIf { it.isNotBlank() }
+                                    ?: lang?.uppercase(Locale.ROOT)
+                                    ?: "Sub ${foundSubs.size + 1}"
+                                foundSubs += group to title
+                                if (group.isSelected) selectedEmbeddedSubLabel = title
+                            }
                         }
                     }
-                    audioTracks = found
+                    audioTracks = foundAudio
+                    embeddedTextTracks = foundSubs
+                    if (foundSubs.none { it.first.isSelected }) {
+                        selectedEmbeddedSubLabel = null
+                    }
+                    unsupportedVideoNotice = if (hasVideoGroup && !hasSelectedVideo) {
+                        val codec = firstUnsupportedVideoCodec ?: "codec"
+                        "Device cannot decode this video ($codec). Pick H.264/VP9 in Video Hub."
+                    } else {
+                        null
+                    }
                 }
 
                 override fun onPlayerError(error: PlaybackException) {
                     isBuffering = false
+                    val causeInfo = error.cause?.let { c ->
+                        val msg = c.message?.take(80) ?: c.javaClass.simpleName
+                        " ($msg)"
+                    }.orEmpty()
                     errorMsg = if (target.isPartial) {
                         "Partial file cannot continue decoding here yet (${error.errorCodeName}). Wait for more chunks or switch to Direct Stream."
                     } else {
-                        "Stream error: ${error.localizedMessage ?: error.errorCodeName}"
+                        "Stream error: ${error.localizedMessage ?: error.errorCodeName}$causeInfo"
                     }
                 }
             }
@@ -618,6 +801,19 @@ private fun VideoPlayerSection(
         }
     }
 
+    val hasAnySubtitles = target.subtitleTracks.isNotEmpty() || embeddedTextTracks.isNotEmpty()
+    val hasAnyAudioPicker = target.audioOptions.size > 1 || audioTracks.size > 1 || target.audioOptions.isNotEmpty() || audioTracks.isNotEmpty()
+    val currentSubSummary = when {
+        activeExternalSub != null -> activeExternalSub.lang.uppercase(Locale.ROOT)
+        selectedEmbeddedSubLabel != null -> selectedEmbeddedSubLabel!!
+        else -> "Off"
+    }
+    val currentAudioSummary = when {
+        activeAudioOption != null -> activeAudioOption.lang.uppercase(Locale.ROOT).ifBlank { activeAudioOption.label }
+        selectedAudioLabel != null -> selectedAudioLabel!!
+        else -> "Audio"
+    }
+
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Box(
             modifier = Modifier
@@ -632,17 +828,58 @@ private fun VideoPlayerSection(
                 modifier = if (fitFill) Modifier.fillMaxSize() else Modifier.aspectRatio(ratio),
                 factory = { context ->
                     SurfaceView(context).also { sv ->
-                        boundSurface = sv
-                        player?.setVideoSurfaceView(sv)
+                        surfaceViewRef = sv
+                        if (player != null && boundPlayerSurface != (player to sv)) {
+                            boundPlayerSurface = player to sv
+                            player.setVideoSurfaceView(sv)
+                        }
                     }
                 },
                 update = { sv ->
-                    if (boundSurface !== sv) {
-                        boundSurface = sv
-                        player?.setVideoSurfaceView(sv)
+                    if (surfaceViewRef !== sv) surfaceViewRef = sv
+                    if (player != null && boundPlayerSurface != (player to sv)) {
+                        boundPlayerSurface = player to sv
+                        player.setVideoSurfaceView(sv)
                     }
                 },
             )
+
+            if (activeCueLines.isNotEmpty() && errorMsg == null) {
+                Surface(
+                    color = Color.Black.copy(alpha = 0.74f),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                ) {
+                    Text(
+                        text = activeCueLines.joinToString("\n"),
+                        color = Color.White,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                    )
+                }
+            }
+
+            if (unsupportedVideoNotice != null && errorMsg == null) {
+                Surface(
+                    color = Color.Black.copy(alpha = 0.8f),
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .align(Alignment.Center)
+                        .padding(16.dp),
+                ) {
+                    Text(
+                        text = unsupportedVideoNotice!!,
+                        color = Color.White,
+                        fontSize = 12.sp,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                    )
+                }
+            }
 
             if (isBuffering && errorMsg == null) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -675,7 +912,7 @@ private fun VideoPlayerSection(
             }
         }
 
-        if (audioTracks.size > 1) {
+        if (hasAnyAudioPicker || hasAnySubtitles) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -683,18 +920,23 @@ private fun VideoPlayerSection(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text("Audio:", color = p.textSecondary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
-                audioTracks.forEach { (group, label) ->
+                if (hasAnyAudioPicker) {
                     BentoPillChip(
-                        label = label,
-                        selected = selectedAudioLabel == label,
+                        label = "Audio: $currentAudioSummary",
+                        selected = trackPickerMode == "audio",
+                        leadingIcon = Icons.Outlined.Audiotrack,
                         onClick = {
-                            val pInst = player ?: return@BentoPillChip
-                            pInst.trackSelectionParameters = pInst.trackSelectionParameters
-                                .buildUpon()
-                                .setOverrideForType(TrackSelectionOverride(group.mediaTrackGroup, 0))
-                                .build()
-                            selectedAudioLabel = label
+                            trackPickerMode = if (trackPickerMode == "audio") null else "audio"
+                        },
+                    )
+                }
+                if (hasAnySubtitles) {
+                    BentoPillChip(
+                        label = "CC: $currentSubSummary",
+                        selected = activeExternalSub != null || selectedEmbeddedSubLabel != null || trackPickerMode == "subs",
+                        leadingIcon = Icons.Outlined.Subtitles,
+                        onClick = {
+                            trackPickerMode = if (trackPickerMode == "subs") null else "subs"
                         },
                     )
                 }
@@ -800,6 +1042,215 @@ private fun VideoPlayerSection(
                     icon = if (fitFill) Icons.Outlined.FitScreen else Icons.Outlined.AspectRatio,
                     size = 38.dp,
                     onClick = { fitFill = !fitFill },
+                )
+            }
+        }
+    }
+
+    if (trackPickerMode != null) {
+        val isAudioMode = trackPickerMode == "audio"
+        Dialog(onDismissRequest = { trackPickerMode = null }) {
+            Surface(
+                color = p.canvas,
+                shape = RoundedCornerShape(24.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 480.dp),
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(
+                            if (isAudioMode) Icons.Outlined.Audiotrack else Icons.Outlined.Subtitles,
+                            null,
+                            tint = p.accent,
+                            modifier = Modifier.size(20.dp),
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            if (isAudioMode) "Audio Tracks" else "Subtitles",
+                            color = p.textPrimary,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 16.sp,
+                            modifier = Modifier.weight(1f),
+                        )
+                        BentoIconCircle(
+                            icon = Icons.Outlined.Close,
+                            size = 32.dp,
+                            iconSize = 16.dp,
+                            onClick = { trackPickerMode = null },
+                        )
+                    }
+
+                    if (!isAudioMode && target.subtitleTracks.size > 8) {
+                        OutlinedTextField(
+                            value = subQuery,
+                            onValueChange = { subQuery = it },
+                            placeholder = { Text("Search language (e.g. English, hi, es)…", fontSize = 12.sp) },
+                            singleLine = true,
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+
+                    LazyColumn(
+                        modifier = Modifier.heightIn(max = 320.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        if (isAudioMode) {
+                            if (target.audioOptions.isNotEmpty()) {
+                                itemsIndexed(target.audioOptions) { idx, opt ->
+                                    val selected = selectedAudioOptionIdx == idx
+                                    TrackOptionRow(
+                                        label = opt.label,
+                                        subtitle = opt.lang.uppercase(Locale.ROOT),
+                                        selected = selected,
+                                        onClick = {
+                                            if (!selected) {
+                                                resumeSeekMs = player?.currentPosition?.coerceAtLeast(0L) ?: positionMs
+                                                selectedAudioOptionIdx = idx
+                                            }
+                                            trackPickerMode = null
+                                        },
+                                    )
+                                }
+                            } else {
+                                itemsIndexed(audioTracks) { _, (group, label) ->
+                                    val selected = selectedAudioLabel == label
+                                    TrackOptionRow(
+                                        label = label,
+                                        subtitle = "Embedded",
+                                        selected = selected,
+                                        onClick = {
+                                            val pInst = player ?: return@TrackOptionRow
+                                            pInst.trackSelectionParameters = pInst.trackSelectionParameters
+                                                .buildUpon()
+                                                .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, false)
+                                                .setOverrideForType(TrackSelectionOverride(group.mediaTrackGroup, 0))
+                                                .build()
+                                            selectedAudioLabel = label
+                                            trackPickerMode = null
+                                        },
+                                    )
+                                }
+                            }
+                        } else {
+                            item {
+                                val offSelected = activeExternalSubIdx < 0 && selectedEmbeddedSubLabel == null
+                                TrackOptionRow(
+                                    label = "Off (No subtitles)",
+                                    subtitle = null,
+                                    selected = offSelected,
+                                    onClick = {
+                                        if (activeExternalSubIdx >= 0) {
+                                            resumeSeekMs = player?.currentPosition?.coerceAtLeast(0L) ?: positionMs
+                                            activeExternalSubIdx = -1
+                                        }
+                                        player?.let { pInst ->
+                                            pInst.trackSelectionParameters = pInst.trackSelectionParameters
+                                                .buildUpon()
+                                                .clearOverridesOfType(C.TRACK_TYPE_TEXT)
+                                                .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
+                                                .build()
+                                        }
+                                        activeCueLines = emptyList()
+                                        selectedEmbeddedSubLabel = null
+                                        trackPickerMode = null
+                                    },
+                                )
+                            }
+
+                            if (activeExternalSub == null && embeddedTextTracks.isNotEmpty()) {
+                                itemsIndexed(embeddedTextTracks) { _, (group, label) ->
+                                    val selected = selectedEmbeddedSubLabel == label
+                                    TrackOptionRow(
+                                        label = label,
+                                        subtitle = "Embedded",
+                                        selected = selected,
+                                        onClick = {
+                                            player?.let { pInst ->
+                                                pInst.trackSelectionParameters = pInst.trackSelectionParameters
+                                                    .buildUpon()
+                                                    .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+                                                    .setOverrideForType(TrackSelectionOverride(group.mediaTrackGroup, 0))
+                                                    .build()
+                                            }
+                                            selectedEmbeddedSubLabel = label
+                                            trackPickerMode = null
+                                        },
+                                    )
+                                }
+                            }
+
+                            val q = subQuery.trim().lowercase(Locale.ROOT)
+                            val filteredSubs = target.subtitleTracks.withIndex().filter { (_, tr) ->
+                                q.isEmpty() ||
+                                    tr.label.lowercase(Locale.ROOT).contains(q) ||
+                                    tr.lang.lowercase(Locale.ROOT).contains(q)
+                            }
+                            itemsIndexed(filteredSubs) { _, indexed ->
+                                val idx = indexed.index
+                                val tr = indexed.value
+                                val selected = activeExternalSubIdx == idx
+                                TrackOptionRow(
+                                    label = tr.label,
+                                    subtitle = if (tr.isAuto) "Auto captions" else "Manual subtitle",
+                                    selected = selected,
+                                    onClick = {
+                                        if (!selected) {
+                                            resumeSeekMs = player?.currentPosition?.coerceAtLeast(0L) ?: positionMs
+                                            activeExternalSubIdx = idx
+                                        }
+                                        trackPickerMode = null
+                                    },
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TrackOptionRow(
+    label: String,
+    subtitle: String?,
+    selected: Boolean,
+    onClick: () -> Unit,
+) {
+    val p = LocalPrismPalette.current
+    Surface(
+        color = if (selected) p.bentoSky else p.sunken,
+        shape = RoundedCornerShape(14.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .clickable(onClick = onClick),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(label, color = p.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                if (!subtitle.isNullOrBlank()) {
+                    Text(subtitle, color = p.textSecondary, fontSize = 11.sp)
+                }
+            }
+            if (selected) {
+                BentoIconCircle(
+                    icon = Icons.Outlined.Check,
+                    containerColor = p.inkPill,
+                    tint = p.onInkPill,
+                    size = 24.dp,
+                    iconSize = 14.dp,
                 )
             }
         }

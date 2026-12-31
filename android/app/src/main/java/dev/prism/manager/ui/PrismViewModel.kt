@@ -4,7 +4,11 @@ import android.app.Application
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.media.MediaCodecList
+import android.media.MediaScannerConnection
 import android.net.Uri
+import android.os.Build
+import android.os.Environment
 import android.provider.OpenableColumns
 import android.webkit.MimeTypeMap
 import androidx.core.content.FileProvider
@@ -13,7 +17,9 @@ import androidx.lifecycle.viewModelScope
 import dev.prism.manager.PrismApplication
 import dev.prism.manager.core.CloudLinkResolver
 import dev.prism.manager.core.PrismBridge
+import dev.prism.manager.ui.player.MediaAudioOption
 import dev.prism.manager.ui.player.MediaKind
+import dev.prism.manager.ui.player.MediaSubtitleTrack
 import dev.prism.manager.ui.player.MediaViewerSupport
 import dev.prism.manager.ui.player.MediaViewerTarget
 import kotlinx.coroutines.Dispatchers
@@ -28,13 +34,16 @@ import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.net.HttpURLConnection
+import java.net.URL
+import java.util.Locale
 
 data class PrismUiState(
     val ready: Boolean = false,
     val initStage: String = "Starting Prism engine…",
     val error: String? = null,
     val previousCrash: String? = null,
-    val version: String = "1.4.2",
+    val version: String = "1.4.4",
     val dataDir: String = "",
     val items: List<JSONObject> = emptyList(),
     val progress: Map<String, JSONObject> = emptyMap(),
@@ -1257,6 +1266,7 @@ class PrismViewModel(application: Application) : AndroidViewModel(application) {
         probe: JSONObject,
         choice: JSONObject,
         fallbackTitle: String = "Video Stream",
+        preferredSubLang: String? = null,
     ) {
         val formats = jsonArrayToList(probe.optJSONArray("formats"))
         val byId = formats.associateBy { it.optString("formatId") }
@@ -1267,11 +1277,34 @@ class PrismViewModel(application: Application) : AndroidViewModel(application) {
         val videoFmt = choice.optNullableStr("videoFormatId")?.let { byId[it] }
         val audioFmt = choice.optNullableStr("audioFormatId")?.let { byId[it] }
 
-        val primaryFmt = when {
-            isAudio -> audioFmt ?: muxedFmt ?: formats.firstOrNull { it.optString("kind") == "audio" && it.optNullableStr("url") != null }
+        var chosenVideoFmt = when {
+            isAudio -> null
             videoFmt != null -> videoFmt
             muxedFmt != null -> muxedFmt
-            else -> formats.firstOrNull { it.optNullableStr("url") != null }
+            else -> formats.firstOrNull { it.optString("kind") != "audio" && it.optNullableStr("url") != null }
+        }
+
+        // If the picked video codec (e.g. 4K AV1) lacks a capable device decoder, pick a compatible
+        // playable video format (H.264 / VP9 / HEVC) from `formats` so video renders instead of blacking out.
+        var fallbackNotice: String? = null
+        if (!isAudio && chosenVideoFmt != null) {
+            val pickedVCodec = chosenVideoFmt.optNullableStr("vcodec")
+            val pickedHeight = chosenVideoFmt.optInt("height", 0)
+            if (!deviceSupportsVideoCodec(pickedVCodec, pickedHeight)) {
+                val compatible = pickBestPlayableVideoFormat(formats, maxHeightPreferred = 1080)
+                if (compatible != null && compatible.optNullableStr("url") != chosenVideoFmt.optNullableStr("url")) {
+                    chosenVideoFmt = compatible
+                    val h = compatible.optInt("height", 0).takeIf { it > 0 }?.let { "${it}p " }.orEmpty()
+                    val cname = friendlyVideoCodecName(compatible.optNullableStr("vcodec"))
+                    fallbackNotice = "Previewing ${h}$cname (device lacks ${friendlyVideoCodecName(pickedVCodec)} decoder)"
+                }
+            }
+        }
+
+        val primaryFmt = if (isAudio) {
+            audioFmt ?: muxedFmt ?: formats.firstOrNull { it.optString("kind") == "audio" && it.optNullableStr("url") != null }
+        } else {
+            chosenVideoFmt ?: muxedFmt ?: formats.firstOrNull { it.optNullableStr("url") != null }
         }
         val mainUrl = primaryFmt?.optNullableStr("url")
         if (mainUrl.isNullOrBlank()) {
@@ -1279,23 +1312,25 @@ class PrismViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
 
-        val secondaryAudioUrl = if (!isAudio && videoFmt != null) audioFmt?.optNullableStr("url") else null
-        val hdrObj = primaryFmt.optJSONObject("httpHeaders")
-        val headers = buildMap {
-            if (hdrObj != null) {
-                hdrObj.keys().forEach { k ->
-                    val v = hdrObj.optString(k, "")
-                    if (v.isNotBlank()) put(k, v)
-                }
-            }
+        val audioOptions = if (!isAudio) extractPreviewAudioOptions(formats, audioFmt) else emptyList()
+        val secondaryAudioUrl = if (!isAudio && primaryFmt.optString("kind") != "muxed") {
+            audioOptions.firstOrNull()?.url ?: audioFmt?.optNullableStr("url")
+        } else {
+            null
         }
+        val headers = extractFormatHeaders(primaryFmt)
+        val previewSubs = buildPreviewSubtitleTracks(probe.optJSONArray("subtitles"))
 
+        fallbackNotice?.let { showToast(it) }
         openStreamPreview(
             url = mainUrl,
             title = title,
             audioUrl = secondaryAudioUrl,
             headers = headers,
             kindOverride = if (isAudio) MediaKind.AUDIO else MediaKind.VIDEO,
+            audioOptions = audioOptions,
+            subtitleTracks = previewSubs,
+            preferredSubtitleLang = preferredSubLang,
         )
     }
 
@@ -1307,6 +1342,9 @@ class PrismViewModel(application: Application) : AndroidViewModel(application) {
         audioUrl: String? = null,
         headers: Map<String, String> = emptyMap(),
         kindOverride: MediaKind? = null,
+        audioOptions: List<MediaAudioOption> = emptyList(),
+        subtitleTracks: List<MediaSubtitleTrack> = emptyList(),
+        preferredSubtitleLang: String? = null,
     ) {
         if (url.isBlank()) return
         _ui.update {
@@ -1320,9 +1358,136 @@ class PrismViewModel(application: Application) : AndroidViewModel(application) {
                     isPartial = false,
                     mimeHint = mimeHint,
                     kindOverride = kindOverride,
+                    audioOptions = audioOptions,
+                    subtitleTracks = subtitleTracks,
+                    preferredSubtitleLang = preferredSubtitleLang,
                 )
             )
         }
+    }
+
+    fun downloadSubtitleTrack(
+        track: JSONObject,
+        fileStem: String,
+        pageUrl: String? = null,
+        onFinished: (Boolean) -> Unit = {},
+    ) {
+        val picked = pickSubtitleDownload(track)
+        val lang = track.optStr("lang", "sub").replace(Regex("""[\\/:*?"<>|]"""), "_")
+        val isAuto = track.optBoolean("auto", false)
+        viewModelScope.launch {
+            val savedFile = withContext(Dispatchers.IO) {
+                val dlDirPath = _ui.value.settings.optJSONObject("downloads")?.optNullableStr("defaultDir")
+                    ?: runCatching {
+                        Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+                            ?.apply { mkdirs() }?.absolutePath
+                    }.getOrNull()
+                    ?: getApplication<Application>().filesDir.absolutePath
+                val dlDir = File(dlDirPath).apply { mkdirs() }
+                val safeStem = fileStem.replace(Regex("""[\\/:*?"<>|]"""), "_").trim().ifBlank { "subtitle" }
+
+                // 1. Try direct HTTP fetch when non-HLS timedtext URL is present
+                if (picked != null) {
+                    val direct = runCatching {
+                        val conn = (URL(picked.first).openConnection() as HttpURLConnection).apply {
+                            connectTimeout = 15_000
+                            readTimeout = 20_000
+                            instanceFollowRedirects = true
+                            setRequestProperty(
+                                "User-Agent",
+                                "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36",
+                            )
+                            if (!pageUrl.isNullOrBlank()) setRequestProperty("Referer", pageUrl)
+                        }
+                        try {
+                            val code = conn.responseCode
+                            if (code in 200..299) {
+                                val bytes = conn.inputStream.use { it.readBytes() }
+                                val text = bytes.toString(Charsets.UTF_8).trimStart()
+                                if (bytes.isNotEmpty() &&
+                                    !text.startsWith("<html", ignoreCase = true) &&
+                                    !text.startsWith("<!doctype", ignoreCase = true)
+                                ) {
+                                    val out = uniqueFile(dlDir, "$safeStem.$lang", picked.second)
+                                    out.writeBytes(bytes)
+                                    out
+                                } else {
+                                    null
+                                }
+                            } else {
+                                null
+                            }
+                        } finally {
+                            conn.disconnect()
+                        }
+                    }.getOrNull()
+                    if (direct != null) return@withContext direct
+                }
+
+                // 2. Fallback via embedded yt-dlp so expired/PO-tokened YouTube timedtext URLs still work
+                if (!pageUrl.isNullOrBlank() && PrismBridge.isToolAvailable("yt-dlp")) {
+                    val prefix = "sub_${System.currentTimeMillis()}"
+                    val args = JSONArray().apply {
+                        put("--skip-download")
+                        put("--no-playlist")
+                        put("--no-warnings")
+                        if (isAuto) {
+                            put("--write-auto-subs")
+                        } else {
+                            put("--write-subs")
+                        }
+                        put("--sub-langs")
+                        put(track.optStr("lang", "en"))
+                        put("--sub-format")
+                        put("srt/vtt/best")
+                        put("-P")
+                        put(dlDir.absolutePath)
+                        put("-o")
+                        put("$prefix.%(ext)s")
+                        put(pageUrl)
+                    }
+                    val raw = PrismBridge.runToolCapture("yt-dlp", args.toString(), 90L)
+                    val code = runCatching { JSONObject(raw).optInt("code", 1) }.getOrDefault(1)
+                    val downloaded = dlDir.listFiles()?.firstOrNull { f ->
+                        f.isFile && f.name.startsWith("$prefix.") && f.length() > 0L
+                    }
+                    if (code == 0 && downloaded != null) {
+                        val subExt = downloaded.extension.ifBlank { "srt" }
+                        val renamed = uniqueFile(dlDir, "$safeStem.$lang", subExt)
+                        if (downloaded.renameTo(renamed)) {
+                            return@withContext renamed
+                        }
+                        return@withContext downloaded
+                    }
+                }
+                null
+            }
+
+            if (savedFile != null) {
+                MediaScannerConnection.scanFile(
+                    getApplication(),
+                    arrayOf(savedFile.absolutePath),
+                    null,
+                    null,
+                )
+                showToast("Subtitle saved: ${savedFile.name}")
+                onFinished(true)
+            } else {
+                showToast("Failed to download subtitle ($lang)")
+                onFinished(false)
+            }
+        }
+    }
+
+    private fun uniqueFile(dir: File, stem: String, ext: String): File {
+        val cleanExt = ext.trimStart('.').ifBlank { "srt" }
+        var candidate = File(dir, "$stem.$cleanExt")
+        var n = 1
+        while (candidate.exists()) {
+            candidate = File(dir, "$stem ($n).$cleanExt")
+            n++
+        }
+        return candidate
     }
 
     fun dismissMediaViewer() {
@@ -1444,9 +1609,13 @@ fun isLikelyVideoPage(rawUrl: String): Boolean {
             ?: return false
     }
     val lower = rawUrl.lowercase()
-    // Direct media or archive/binary extensions should go to the file capture sheet, not yt-dlp.
+    // Direct media, subtitle, image, or archive extensions should go to file capture, not yt-dlp.
     val path = lower.substringBefore('?').substringBefore('#')
-    val directExt = listOf(".mp4", ".mkv", ".webm", ".mp3", ".m4a", ".zip", ".7z", ".rar", ".apk", ".pdf", ".iso", ".exe", ".bin", ".torrent")
+    if (path.contains("/api/timedtext")) return false
+    val directExt = listOf(
+        ".mp4", ".mkv", ".webm", ".mp3", ".m4a", ".zip", ".7z", ".rar", ".apk", ".pdf",
+        ".iso", ".exe", ".bin", ".torrent", ".srt", ".vtt", ".ass", ".ttml", ".jpg", ".jpeg", ".png", ".webp",
+    )
     if (directExt.any { path.endsWith(it) }) return false
 
     val videoHosts = listOf(
@@ -1480,4 +1649,230 @@ fun jsonArrayToStringList(arr: JSONArray?): List<String> {
     return List(arr.length()) { i ->
         if (arr.isNull(i)) "" else arr.optString(i, "")
     }.filter { it.isNotBlank() && it != "null" }
+}
+
+private fun extractFormatHeaders(fmt: JSONObject): Map<String, String> {
+    val hdrObj = fmt.optJSONObject("httpHeaders") ?: return emptyMap()
+    return buildMap {
+        hdrObj.keys().forEach { k ->
+            val v = hdrObj.optString(k, "")
+            if (v.isNotBlank()) put(k, v)
+        }
+    }
+}
+
+private fun friendlyVideoCodecName(vcodec: String?): String {
+    val c = vcodec?.lowercase(Locale.ROOT).orEmpty()
+    return when {
+        c.startsWith("av01") || c == "av1" -> "AV1"
+        c.startsWith("avc") || c.contains("h264") -> "H.264"
+        c.startsWith("vp09") || c.startsWith("vp9") -> "VP9"
+        c.startsWith("hev") || c.startsWith("hvc") || c.contains("hevc") -> "HEVC"
+        else -> vcodec?.takeIf { it.isNotBlank() } ?: "video"
+    }
+}
+
+private fun mimeForVideoCodec(vcodec: String?): String? {
+    val c = vcodec?.lowercase(Locale.ROOT)?.trim().orEmpty()
+    return when {
+        c.startsWith("av01") || c == "av1" -> "video/av01"
+        c.startsWith("avc") || c.contains("h264") -> "video/avc"
+        c.startsWith("vp09") || c.startsWith("vp9") -> "video/x-vnd.on2.vp9"
+        c.startsWith("vp8") || c.startsWith("vp08") -> "video/x-vnd.on2.vp8"
+        c.startsWith("hev") || c.startsWith("hvc") || c.contains("hevc") -> "video/hevc"
+        else -> null
+    }
+}
+
+internal fun deviceSupportsVideoCodec(vcodec: String?, height: Int = 0): Boolean {
+    val mime = mimeForVideoCodec(vcodec) ?: return true
+    return runCatching {
+        val list = MediaCodecList(MediaCodecList.ALL_CODECS).codecInfos
+        val matching = list.filter { info ->
+            !info.isEncoder && info.supportedTypes.any { it.equals(mime, ignoreCase = true) }
+        }
+        if (matching.isEmpty()) return@runCatching false
+        // Software decoders (especially libgav1/c2.android.av1) routinely stall or drop frames at >=1440p;
+        // prefer falling back to H.264/VP9 hardware decoders for high-res AV1 preview.
+        if (mime == "video/av01" && height >= 1080) {
+            val hasHardware = matching.any { info ->
+                if (Build.VERSION.SDK_INT >= 29) {
+                    info.isHardwareAccelerated
+                } else {
+                    !info.name.startsWith("OMX.google.", ignoreCase = true) &&
+                        !info.name.startsWith("c2.android.", ignoreCase = true)
+                }
+            }
+            if (!hasHardware) return@runCatching false
+        }
+        true
+    }.getOrDefault(true)
+}
+
+internal fun pickBestPlayableVideoFormat(
+    formats: List<JSONObject>,
+    maxHeightPreferred: Int = 1080,
+): JSONObject? {
+    val candidates = formats.filter { f ->
+        val kind = f.optString("kind")
+        val url = f.optNullableStr("url")
+        val usable = f.optBoolean("usable", true)
+        usable && (kind == "video" || kind == "muxed") && !url.isNullOrBlank() &&
+            deviceSupportsVideoCodec(f.optNullableStr("vcodec"), f.optInt("height", 0))
+    }
+    if (candidates.isEmpty()) return null
+    val codecOrder = { vc: String? ->
+        val c = vc?.lowercase(Locale.ROOT).orEmpty()
+        when {
+            c.startsWith("avc") || c.contains("h264") -> 0
+            c.startsWith("vp09") || c.startsWith("vp9") -> 1
+            c.startsWith("hev") || c.startsWith("hvc") -> 2
+            else -> 3
+        }
+    }
+    val preferred = candidates.filter { it.optInt("height", 0) in 1..maxHeightPreferred }
+        .ifEmpty { candidates }
+    return preferred.minWithOrNull(
+        compareBy<JSONObject>(
+            { -it.optInt("height", 0) },
+            { codecOrder(it.optNullableStr("vcodec")) },
+            { -it.optDouble("fps", 0.0) },
+            { -it.optDouble("tbr", 0.0) },
+        )
+    )
+}
+
+internal fun extractPreviewAudioOptions(
+    formats: List<JSONObject>,
+    defaultAudioFmt: JSONObject?,
+): List<MediaAudioOption> {
+    val audioFormats = formats.filter { f ->
+        f.optString("kind") == "audio" &&
+            f.optBoolean("usable", true) &&
+            !f.optNullableStr("url").isNullOrBlank() &&
+            !f.optString("formatId").endsWith("-drc")
+    }
+    if (audioFormats.isEmpty()) {
+        return defaultAudioFmt?.optNullableStr("url")?.let { url ->
+            listOf(
+                MediaAudioOption(
+                    label = defaultAudioFmt.optNullableStr("formatNote") ?: "Original",
+                    lang = defaultAudioFmt.optNullableStr("language") ?: "und",
+                    url = url,
+                    headers = extractFormatHeaders(defaultAudioFmt),
+                )
+            )
+        } ?: emptyList()
+    }
+
+    val byLang = linkedMapOf<String, JSONObject>()
+    val defaultLang = defaultAudioFmt?.optNullableStr("language")?.lowercase(Locale.ROOT)
+    val defaultUrl = defaultAudioFmt?.optNullableStr("url")
+    if (defaultAudioFmt != null && !defaultUrl.isNullOrBlank()) {
+        byLang[defaultLang ?: "__default"] = defaultAudioFmt
+    }
+
+    audioFormats
+        .sortedWith(
+            compareByDescending<JSONObject> { it.optInt("languagePreference", -1) }
+                .thenBy { !(it.optString("acodec").lowercase(Locale.ROOT).startsWith("mp4a")) }
+                .thenByDescending { it.optDouble("abr", it.optDouble("tbr", 0.0)) }
+        )
+        .forEach { f ->
+            val langKey = f.optNullableStr("language")?.lowercase(Locale.ROOT) ?: "__default"
+            if (!byLang.containsKey(langKey)) {
+                byLang[langKey] = f
+            }
+        }
+
+    return byLang.entries.mapIndexed { idx, (langKey, f) ->
+        val url = f.optStr("url")
+        val langDisplay = if (langKey == "__default") {
+            if (idx == 0) "Original" else "Audio ${idx + 1}"
+        } else {
+            val loc = Locale.forLanguageTag(langKey)
+            loc.displayLanguage.takeIf { it.isNotBlank() && !it.equals(langKey, ignoreCase = true) }
+                ?.let { "$it ($langKey)" }
+                ?: langKey.uppercase(Locale.ROOT)
+        }
+        val note = f.optNullableStr("formatNote")?.takeIf {
+            it.isNotBlank() && !it.equals("medium", true) && !it.equals("low", true)
+        }
+        val label = listOfNotNull(langDisplay, note).distinct().joinToString(" • ")
+        MediaAudioOption(
+            label = label,
+            lang = if (langKey == "__default") "orig" else langKey,
+            url = url,
+            headers = extractFormatHeaders(f),
+        )
+    }
+}
+
+fun pickSubtitleDownload(
+    track: JSONObject,
+    preferredOrder: List<String> = listOf("srt", "vtt", "ttml", "ass"),
+): Pair<String, String>? {
+    val fmts = jsonArrayToList(track.optJSONArray("formats"))
+    if (fmts.isEmpty()) return null
+    for (ext in preferredOrder) {
+        val match = fmts.firstOrNull { f ->
+            val u = f.optStr("url")
+            f.optStr("ext").equals(ext, ignoreCase = true) &&
+                (u.startsWith("http://") || u.startsWith("https://")) &&
+                !u.contains(".m3u8") &&
+                !f.optStr("protocol").contains("m3u8", ignoreCase = true)
+        }
+        if (match != null) return match.optStr("url") to ext
+    }
+    val fallback = fmts.firstOrNull { f ->
+        val u = f.optStr("url")
+        val ext = f.optStr("ext").lowercase(Locale.ROOT)
+        (u.startsWith("http://") || u.startsWith("https://")) &&
+            !u.contains(".m3u8") &&
+            ext != "json3" && ext != "srv1" && ext != "srv2" && ext != "srv3"
+    } ?: fmts.firstOrNull { f ->
+        val u = f.optStr("url")
+        u.startsWith("http://") || u.startsWith("https://")
+    } ?: return null
+    return fallback.optStr("url") to fallback.optStr("ext", "vtt")
+}
+
+fun sortSubtitleTracks(tracks: List<JSONObject>): List<JSONObject> {
+    return tracks.sortedWith(
+        compareBy<JSONObject>(
+            { it.optBoolean("auto", false) }, // Manual tracks first
+            { tr ->
+                val l = tr.optStr("lang").lowercase(Locale.ROOT)
+                when {
+                    l.endsWith("-orig") -> 0
+                    l == "en" || l.startsWith("en-") -> 1
+                    l == "hi" || l.startsWith("hi-") -> 2
+                    else -> 3
+                }
+            },
+            { it.optStr("name").ifBlank { it.optStr("lang") }.lowercase(Locale.ROOT) },
+        )
+    )
+}
+
+internal fun buildPreviewSubtitleTracks(subArray: JSONArray?): List<MediaSubtitleTrack> {
+    val sorted = sortSubtitleTracks(jsonArrayToList(subArray))
+    return sorted.mapNotNull { tr ->
+        val picked = pickSubtitleDownload(tr, listOf("vtt", "srt", "ttml", "ass")) ?: return@mapNotNull null
+        val lang = tr.optStr("lang", "und")
+        val name = tr.optNullableStr("name")
+        val auto = tr.optBoolean("auto", false)
+        val label = buildString {
+            append(name ?: lang)
+            if (name != null && !name.equals(lang, ignoreCase = true)) append(" ($lang)")
+            if (auto) append(" • auto")
+        }
+        MediaSubtitleTrack(
+            label = label,
+            lang = lang,
+            url = picked.first,
+            mimeType = MediaViewerSupport.subtitleMimeForExt(picked.second),
+            isAuto = auto,
+        )
+    }
 }
